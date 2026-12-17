@@ -85,3 +85,9 @@ test('an unknown voice name lists the available voices', async () => {
   voice.close()
   expect(e.transcript[1].text).toMatch(/Amber.*まお.*コハク/)
 })
+
+test('emoji and markdown marks are removed from the reply', async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(['こんにちは！😊 **元気**ですか？']), model: 'x' })
+  await e.start()
+  expect(e.transcript[0].text).toBe('こんにちは！ 元気ですか？')
+})

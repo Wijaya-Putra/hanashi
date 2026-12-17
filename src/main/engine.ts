@@ -3,7 +3,7 @@ export type Line = { role: 'partner' | 'user' | 'error'; text: string }
 type Opts = { ollamaUrl: string; model: string; voice?: { url: string; name: string } }
 
 const SYSTEM =
-  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。絵文字と記号（**など）は使わないでください。'
+  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。絵文字とマークダウンは使わないでください。'
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
 
 // Headless turn engine. Text in, transcript out. Model service errors become transcript lines.
@@ -41,7 +41,9 @@ export class TurnEngine {
         }),
       })
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      const text = ((await r.json()) as { message: { content: string } }).message.content.trim()
+      const text = ((await r.json()) as { message: { content: string } }).message.content
+        .replace(/\p{Extended_Pictographic}|\uFE0F|[*#`]/gu, '') // emoji and markdown would be read aloud
+        .trim()
       this.transcript.push({ role: 'partner', text })
       await this.speak(text)
     } catch (e) {
