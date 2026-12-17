@@ -1,5 +1,5 @@
 // export const DEFAULTS = { voice: 'まお' }
-export const DEFAULTS = { voice: "Amber" };
+export const DEFAULTS = { voice: "コハク" };
 
 // A bad settings file must never stop the app: fall back to the defaults.
 export function parseSettings(text: string) {

@@ -1,5 +1,7 @@
 export type Line = { role: 'partner' | 'user' | 'error'; text: string }
 
+class VoiceNotFound extends Error {}
+
 type Opts = {
   ollamaUrl: string
   model: string
@@ -73,7 +75,7 @@ export class TurnEngine {
     try {
       const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { id: number }[] }[]
       const sp = speakers.find((s) => s.name === v.name)
-      if (!sp) throw new Error(`voice "${v.name}" not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
+      if (!sp) throw new VoiceNotFound(`voice "${v.name}" is not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
       const id = sp.styles[0].id
       // One request per sentence: the first sound starts after one sentence, not after the whole reply.
       for (const sentence of text.match(/[^。？！?!\n]+[。？！?!]?/g) ?? []) {
@@ -87,7 +89,10 @@ export class TurnEngine {
     } catch (e) {
       this.push({
         role: 'error',
-        text: `AivisSpeech voice failed at ${v.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
+        text:
+          e instanceof VoiceNotFound
+            ? `AivisSpeech: ${e.message}. Change "voice" in settings.json and restart the app.`
+            : `AivisSpeech voice failed at ${v.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
       })
     }
   }
