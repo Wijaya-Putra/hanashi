@@ -3,7 +3,12 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 
 type Line = { role: 'partner' | 'user' | 'error'; text: string }
-const api = (window as unknown as { hanashi: { start(): Promise<Line[]>; say(t: string): Promise<Line[]> } }).hanashi
+type Result = { transcript: Line[]; wav: Uint8Array | null }
+const api = (window as unknown as { hanashi: { start(): Promise<Result>; say(t: string): Promise<Result> } }).hanashi
+
+function play(wav: Uint8Array | null) {
+  if (wav) new Audio(URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' }))).play()
+}
 
 function App() {
   const [lines, setLines] = useState<Line[]>([])
@@ -11,7 +16,7 @@ function App() {
   const [busy, setBusy] = useState(true)
 
   useEffect(() => {
-    api.start().then((t) => (setLines(t), setBusy(false)))
+    api.start().then((r) => (setLines(r.transcript), play(r.wav), setBusy(false)))
   }, [])
 
   async function send() {
@@ -20,7 +25,9 @@ function App() {
     setText('')
     setLines((l) => [...l, { role: 'user', text: t }])
     setBusy(true)
-    setLines(await api.say(t))
+    const r = await api.say(t)
+    setLines(r.transcript)
+    play(r.wav)
     setBusy(false)
   }
 

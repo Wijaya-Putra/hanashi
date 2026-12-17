@@ -1,14 +1,26 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { TurnEngine } from './engine'
 
 app.disableHardwareAcceleration() // saves VRAM for the models
 
-const engine = new TurnEngine({ ollamaUrl: 'http://127.0.0.1:11434', model: 'gemma4:e4b' })
+// Setting file: <userData>/settings.json. "voice" is the AivisSpeech speaker name (まお or コハク), read once per launch.
+function loadSettings() {
+  const file = join(app.getPath('userData'), 'settings.json')
+  if (!existsSync(file)) writeFileSync(file, JSON.stringify({ voice: 'まお' }, null, 2))
+  return { voice: 'まお', ...JSON.parse(readFileSync(file, 'utf-8')) } as { voice: string }
+}
 
 app.whenReady().then(() => {
-  ipcMain.handle('start', async () => (await engine.start(), engine.transcript))
-  ipcMain.handle('say', async (_e, text: string) => (await engine.say(text), engine.transcript))
+  const engine = new TurnEngine({
+    ollamaUrl: 'http://127.0.0.1:11434',
+    model: 'gemma4:e4b',
+    voice: { url: 'http://127.0.0.1:10101', name: loadSettings().voice },
+  })
+  const result = () => ({ transcript: engine.transcript, wav: engine.audio })
+  ipcMain.handle('start', async () => (await engine.start(), result()))
+  ipcMain.handle('say', async (_e, text: string) => (await engine.say(text), result()))
   const win = new BrowserWindow({
     width: 800,
     height: 700,
