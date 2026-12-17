@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { TurnEngine } from './engine'
 import { DEFAULTS, parseSettings } from './settings'
+import { startService, stopService, Service } from './services'
+import type { ChildProcess } from 'node:child_process'
 
 app.disableHardwareAcceleration() // saves VRAM for the models
 
@@ -12,6 +14,17 @@ function loadSettings() {
   if (!existsSync(file)) writeFileSync(file, JSON.stringify(DEFAULTS, null, 2))
   return parseSettings(readFileSync(file, 'utf-8'))
 }
+
+// Services the app starts when they are down. Paths are the per-user install folders.
+const programs = join(process.env.LOCALAPPDATA ?? '', 'Programs')
+const aivisDir = join(programs, 'AivisSpeech', 'AivisSpeech', 'AivisSpeech-Engine')
+const SERVICES: Service[] = [
+  { name: 'Ollama', url: 'http://127.0.0.1:11434', cmd: join(programs, 'Ollama', 'ollama.exe'), args: ['serve'] },
+  { name: 'AivisSpeech', url: 'http://127.0.0.1:10101', cmd: join(aivisDir, 'run.exe'), cwd: aivisDir },
+]
+const started: ChildProcess[] = []
+
+app.on('before-quit', () => started.splice(0).forEach((c) => void stopService(c))) // stops only what this app started
 
 app.whenReady().then(() => {
   const win = new BrowserWindow({
@@ -26,7 +39,16 @@ app.whenReady().then(() => {
     onChange: (t) => win.webContents.send('transcript', t),
     onAudio: (wav) => win.webContents.send('audio', wav),
   })
-  ipcMain.handle('start', () => engine.start())
+  // The window opens at once. The first turn waits until the services answer.
+  const ready = Promise.all(
+    SERVICES.map((s) =>
+      startService(s).then(
+        (c) => c && started.push(c),
+        (e: Error) => engine.note(e.message),
+      ),
+    ),
+  )
+  ipcMain.handle('start', async () => (await ready, engine.start()))
   ipcMain.handle('say', (_e, text: string) => engine.say(text))
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))

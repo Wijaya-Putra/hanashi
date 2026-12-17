@@ -26,6 +26,10 @@ export class TurnEngine {
     await this.reply(this.history())
   }
 
+  note(text: string) {
+    this.push({ role: 'error', text })
+  }
+
   private push(l: Line) {
     this.transcript.push(l)
     this.o.onChange?.([...this.transcript])
