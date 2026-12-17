@@ -32,7 +32,7 @@ A personal, local, free desktop app. The user speaks Japanese. An AI partner lea
   - If whisper.cpp passes, drop the Python service. Silero then runs in the app window (`@ricky0123/vad-web`) and the Electron main process calls everything over local HTTP.
   - If it fails, keep the Python service (FastAPI over WebSocket).
 - Talk and live corrections: Gemma 4 E4B in Ollama. Flash attention on, 8-bit KV cache, one parallel request. Fallback: Qwen3.5-4B.
-- Voice: AivisSpeech Engine on the CPU. Voice is Mao or Amber, one per launch (setting file). Check each voice's license on AivisHub before use. Personal non-commercial use only for now.
+- Voice: AivisSpeech Engine on the CPU. Voice is Mao or コハク (Kohaku), one per launch (setting file). Check each voice's license on AivisHub before use. Personal non-commercial use only for now.
 - Headphones only in version 1. Push-to-talk key is a small extra.
 - A second RAM stick is a later purchase (also gives dual channel).
 
@@ -67,7 +67,7 @@ Review after a session (a "review now" button is version 2), register picker, sc
 
 ## Open items
 
-- Check the Mao and Amber license pages on AivisHub.
+- Check the Mao and コハク license pages on AivisHub. (Done: both ACML 1.0, see docs/voice-licenses.md.)
 - Install Ollama and ffmpeg.
 - Fix or retire the old outline document.
 - Pick the project name.

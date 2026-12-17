@@ -18,4 +18,4 @@ ACML 1.0 allows personal, non-profit and commercial use. Credit is optional. The
 
 Hanashi is a private practice partner. It does not break any rule. Keep the app personal and do not publish voice output as the speaker.
 
-Amber: not found on AivisHub by name, and not installed. Not checked. Check the model page before use.
+The first plan named Amber as the second voice. Amber is replaced by コハク (Kohaku), which is installed and checked above.

@@ -116,11 +116,11 @@ test("an unknown voice name lists the available voices", async () => {
   const e = new TurnEngine({
     ollamaUrl: await fakeOllama(["やあ"]),
     model: "x",
-    voice: { url: voice.url, name: "コハク" },
+    voice: { url: voice.url, name: "NoSuchVoice" },
   });
   await e.start();
   voice.close();
-  expect(e.transcript[1].text).toMatch(/コハク.*まお.*コハク/);
+  expect(e.transcript[1].text).toMatch(/NoSuchVoice.*まお.*コハク.*settings\.json/);
 });
 
 test("emoji and markdown marks are removed from the reply", async () => {
