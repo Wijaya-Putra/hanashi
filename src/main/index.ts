@@ -9,7 +9,7 @@ app.disableHardwareAcceleration() // saves VRAM for the models
 function loadSettings() {
   const file = join(app.getPath('userData'), 'settings.json')
   if (!existsSync(file)) writeFileSync(file, JSON.stringify({ voice: 'まお' }, null, 2))
-  return { voice: 'まお', ...JSON.parse(readFileSync(file, 'utf-8')) } as { voice: string }
+  return { voice: 'まお', ...JSON.parse(readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) } as { voice: string }
 }
 
 app.whenReady().then(() => {
