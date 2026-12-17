@@ -61,13 +61,20 @@ async function fakeVoice() {
   return { url: `http://127.0.0.1:${(v.address() as AddressInfo).port}`, calls, close: () => v.close() }
 }
 
-test('each partner reply is spoken with the voice from the setting', async () => {
+test('each sentence is spoken in order, after the text is shown', async () => {
   const voice = await fakeVoice()
-  const e = new TurnEngine({ ollamaUrl: await fakeOllama(['こんにちは！']), model: 'x', voice: { url: voice.url, name: 'コハク' } })
+  const events: string[] = []
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(['こんにちは！\n\nお名前は？']),
+    model: 'x',
+    voice: { url: voice.url, name: 'コハク' },
+    onChange: (t) => events.push(`text:${t.length}`),
+    onAudio: (w) => events.push(`audio:${Buffer.from(w).toString()}`),
+  })
   await e.start()
   voice.close()
-  expect(e.audio && Buffer.from(e.audio).toString()).toBe('WAVDATA')
-  expect(voice.calls).toContain('/synthesis?speaker=9')
+  expect(events).toEqual(['text:1', 'audio:WAVDATA', 'audio:WAVDATA'])
+  expect(voice.calls.filter((c) => c === '/synthesis?speaker=9')).toHaveLength(2)
 })
 
 test('a down voice service shows a clear error and keeps the text reply', async () => {
@@ -75,7 +82,6 @@ test('a down voice service shows a clear error and keeps the text reply', async 
   await e.start()
   expect(e.transcript.map((l) => l.role)).toEqual(['partner', 'error'])
   expect(e.transcript[1].text).toMatch(/AivisSpeech/)
-  expect(e.audio).toBeNull()
 })
 
 test('an unknown voice name lists the available voices', async () => {

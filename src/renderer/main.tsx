@@ -3,11 +3,26 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 
 type Line = { role: 'partner' | 'user' | 'error'; text: string }
-type Result = { transcript: Line[]; wav: Uint8Array | null }
-const api = (window as unknown as { hanashi: { start(): Promise<Result>; say(t: string): Promise<Result> } }).hanashi
+const api = (window as unknown as {
+  hanashi: {
+    start(): Promise<void>
+    say(t: string): Promise<void>
+    onTranscript(cb: (t: Line[]) => void): void
+    onAudio(cb: (wav: Uint8Array) => void): void
+  }
+}).hanashi
 
-function play(wav: Uint8Array | null) {
-  if (wav) new Audio(URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' }))).play()
+// Play sentences one after the other, in arrival order.
+let queue: Promise<unknown> = Promise.resolve()
+function enqueue(wav: Uint8Array) {
+  queue = queue.then(
+    () =>
+      new Promise<void>((done) => {
+        const a = new Audio(URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' })))
+        a.onended = a.onerror = () => done()
+        a.play().catch(() => done())
+      }),
+  )
 }
 
 function App() {
@@ -16,18 +31,17 @@ function App() {
   const [busy, setBusy] = useState(true)
 
   useEffect(() => {
-    api.start().then((r) => (setLines(r.transcript), play(r.wav), setBusy(false)))
+    api.onTranscript(setLines)
+    api.onAudio(enqueue)
+    api.start().then(() => setBusy(false))
   }, [])
 
   async function send() {
     const t = text.trim()
     if (!t || busy) return
     setText('')
-    setLines((l) => [...l, { role: 'user', text: t }])
     setBusy(true)
-    const r = await api.say(t)
-    setLines(r.transcript)
-    play(r.wav)
+    await api.say(t)
     setBusy(false)
   }
 

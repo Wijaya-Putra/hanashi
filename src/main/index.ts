@@ -13,19 +13,20 @@ function loadSettings() {
 }
 
 app.whenReady().then(() => {
-  const engine = new TurnEngine({
-    ollamaUrl: 'http://127.0.0.1:11434',
-    model: 'gemma4:e4b',
-    voice: { url: 'http://127.0.0.1:10101', name: loadSettings().voice },
-  })
-  const result = () => ({ transcript: engine.transcript, wav: engine.audio })
-  ipcMain.handle('start', async () => (await engine.start(), result()))
-  ipcMain.handle('say', async (_e, text: string) => (await engine.say(text), result()))
   const win = new BrowserWindow({
     width: 800,
     height: 700,
     webPreferences: { preload: join(__dirname, '../preload/index.js') },
   })
+  const engine = new TurnEngine({
+    ollamaUrl: 'http://127.0.0.1:11434',
+    model: 'gemma4:e4b',
+    voice: { url: 'http://127.0.0.1:10101', name: loadSettings().voice },
+    onChange: (t) => win.webContents.send('transcript', t),
+    onAudio: (wav) => win.webContents.send('audio', wav),
+  })
+  ipcMain.handle('start', () => engine.start())
+  ipcMain.handle('say', (_e, text: string) => engine.say(text))
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 })
