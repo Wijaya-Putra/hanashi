@@ -2,14 +2,15 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { TurnEngine } from './engine'
+import { DEFAULTS, parseSettings } from './settings'
 
 app.disableHardwareAcceleration() // saves VRAM for the models
 
 // Setting file: <userData>/settings.json. "voice" is the AivisSpeech speaker name (まお or コハク), read once per launch.
 function loadSettings() {
   const file = join(app.getPath('userData'), 'settings.json')
-  if (!existsSync(file)) writeFileSync(file, JSON.stringify({ voice: 'まお' }, null, 2))
-  return { voice: 'まお', ...JSON.parse(readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) } as { voice: string }
+  if (!existsSync(file)) writeFileSync(file, JSON.stringify(DEFAULTS, null, 2))
+  return parseSettings(readFileSync(file, 'utf-8'))
 }
 
 app.whenReady().then(() => {
