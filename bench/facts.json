@@ -1,0 +1,102 @@
+[
+ {
+  "text": "私の名前はジャヤです。",
+  "expect": "ジャヤ",
+  "alt": "Jaya"
+ },
+ {
+  "text": "私はバリに住んでいます。",
+  "expect": "バリ",
+  "alt": "Bali"
+ },
+ {
+  "text": "私は大学生です。",
+  "expect": "大学",
+  "alt": "universit"
+ },
+ {
+  "text": "私の趣味は写真です。",
+  "expect": "写真",
+  "alt": "photo"
+ },
+ {
+  "text": "弟が一人います。",
+  "expect": "弟",
+  "alt": "brother"
+ },
+ {
+  "text": "私は猫を飼っています。",
+  "expect": "猫",
+  "alt": "cat"
+ },
+ {
+  "text": "毎朝コーヒーを飲みます。",
+  "expect": "コーヒー",
+  "alt": "coffee"
+ },
+ {
+  "text": "私はラーメンが好きです。",
+  "expect": "ラーメン",
+  "alt": "ramen"
+ },
+ {
+  "text": "私は納豆が嫌いです。",
+  "expect": "納豆",
+  "alt": "natto"
+ },
+ {
+  "text": "来年、日本へ行きたいです。",
+  "expect": "日本",
+  "alt": "Japan"
+ },
+ {
+  "text": "私はプログラマーになりたいです。",
+  "expect": "プログラマー",
+  "alt": "programmer"
+ },
+ {
+  "text": "週末は友達とサッカーをします。",
+  "expect": "サッカー",
+  "alt": "soccer"
+ },
+ {
+  "text": "今日はいい天気ですね。",
+  "expect": "",
+  "alt": ""
+ },
+ {
+  "text": "こんにちは、元気ですか。",
+  "expect": "",
+  "alt": ""
+ },
+ {
+  "text": "ちょっと待ってください。",
+  "expect": "",
+  "alt": ""
+ },
+ {
+  "text": "もう一度言ってください。",
+  "expect": "",
+  "alt": ""
+ },
+ {
+  "text": "昨日は雨でした。",
+  "expect": "",
+  "alt": ""
+ },
+ {
+  "text": "私は三十歳です。",
+  "expect": "三十",
+  "alt": "30|thirty"
+ },
+ {
+  "text": "父は医者です。",
+  "expect": "医者",
+  "alt": "doctor"
+ },
+ {
+  "text": "私は毎日自転車で学校へ行きます。",
+  "expect": "自転車",
+  "alt": "bicycle|bike"
+ }
+]

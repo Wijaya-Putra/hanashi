@@ -1,0 +1,6 @@
+bench/.venv/
+bench/audio/
+bench/results/
+bench/bin/
+bench/models/
+__pycache__/
