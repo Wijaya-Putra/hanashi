@@ -3,7 +3,7 @@ export type Line = { role: 'partner' | 'user' | 'error'; text: string }
 type Opts = { ollamaUrl: string; model: string }
 
 const SYSTEM =
-  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。'
+  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。絵文字と記号（**など）は使わないでください。'
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
 
 // Headless turn engine. Text in, transcript out. Model service errors become transcript lines.
