@@ -4,7 +4,12 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line } from '../main/engine'
 import { CONFIRM_SESSIONS, newFacts, type Fact } from '../main/fact'
+import { changedPart } from './changedPart'
 import { errorTitle } from './errorTitle'
+
+const draftLabel = (
+  <span className="rounded border border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted">DRAFT</span>
+)
 const api = (window as unknown as {
   hanashi: {
     start(): Promise<void>
@@ -324,20 +329,31 @@ function App() {
           return (
           <div key={i} className="flex max-w-[84%] flex-col items-end gap-2 self-end">
             <div className="rounded-[18px_6px_18px_18px] bg-accent px-4 py-2.5 text-white [&_rt]:text-accent-rt">{jp}</div>
-            {l.card && (
-              <div className="ml-auto mt-1 max-w-md rounded border border-dashed bg-gray-50 p-2 text-sm">
-                <p className="text-xs uppercase text-gray-400">Draft · {l.card.tag}</p>
-                {l.card.tag === 'OK' ? (
-                  <p className="text-green-700">✓ {l.text}</p>
-                ) : (
-                  <>
-                    <p className="text-gray-500 line-through">{l.text}</p>
-                    <p className="text-green-700">{l.card.fixed}</p>
-                  </>
-                )}
-                <p className="text-gray-600">{l.card.note}</p>
-              </div>
-            )}
+            {l.card &&
+              (l.card.tag === 'OK' ? (
+                <div className="flex items-center gap-2.5 rounded-xl border border-line bg-card px-3.5 py-2">
+                  {draftLabel}
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="text-green"><path d="M5 12l5 5L20 7" /></svg>
+                  <span className="text-[13px] text-ink-2">Natural sentence. No changes.</span>
+                </div>
+              ) : (
+                <div className="flex min-w-[320px] flex-col gap-1.5 rounded-xl border border-line bg-card px-4 py-3">
+                  <div className="flex items-center gap-2">
+                    {draftLabel}
+                    <span lang="ja" className="rounded bg-red-soft px-2 py-0.5 font-jp text-[12px] text-red-ink">{l.card.tag}</span>
+                  </div>
+                  {(() => {
+                    const c = changedPart(l.text, l.card.fixed)
+                    return (
+                      <>
+                        <div lang="ja" className="font-jp text-[16px] text-muted">{c.start}<s className="decoration-red">{c.wrong}</s>{c.end}</div>
+                        <div lang="ja" className="font-jp text-[16px]">{c.start}{c.fixed && <span className="border-b-2 border-red font-bold text-red-ink">{c.fixed}</span>}{c.end}</div>
+                      </>
+                    )
+                  })()}
+                  <p className="m-0 text-[13px] leading-normal text-ink-2">{l.card.note}</p>
+                </div>
+              ))}
           </div>
           )
         })}
