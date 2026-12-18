@@ -9,3 +9,13 @@
 **New fact**: A fact learned since the learner last opened Memory. After a restart, no fact is new.
 
 **Draft card**: The correction under one learner line. It shows the error type, the fixed sentence and a one-line note, or that the line is natural.
+
+**Check-in**: The one short line the partner says after a long silence from the learner. It asks if the learner is still there and offers help or a new topic. It never repeats or rewords the last question. After a check-in, the partner waits.
+
+**Personality**: Who the partner is: name, age, likes and daily life. The learner writes it. It is the base that the partner never contradicts.
+
+**Mood**: The feeling of one partner reply: normal, happy, calm, sad, teasing or sleepy. The partner picks it. The voice speaks the reply in the style nearest to that mood.
+
+**Partner fact**: One short line about the partner that the partner said itself in talk. Partner facts grow the personality over time. The personality wins when the two conflict. A partner fact is never a fact.
+
+**Session**: One talk, from the moment the learner presses Start to the moment the learner presses End or closes the app. The partner greets at the start of each session. Changes to the settings apply from the next session.
