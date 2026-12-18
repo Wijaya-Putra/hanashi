@@ -52,6 +52,7 @@ app.whenReady().then(() => {
     onChange: (t) => win.webContents.send('transcript', t),
     onAudio: (wav) => win.webContents.send('audio', wav),
     sessionDir: join(app.getPath('userData'), 'sessions'),
+    mistakeBank: join(app.getPath('userData'), 'mistakes.json'),
   })
   // The window opens at once. The first turn waits until the services answer.
   const ready = Promise.all(

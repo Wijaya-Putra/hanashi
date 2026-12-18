@@ -1,13 +1,17 @@
 import { createServer, Server } from "node:http";
 import { AddressInfo } from "node:net";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { Card, Line, TurnEngine } from "./engine";
 
 let server: Server | undefined;
-afterEach(() => server?.close());
+let requests: { messages: { content: string }[] }[] = []; // bodies the fake Ollama got, newest last
+afterEach(() => {
+  server?.close();
+  requests = [];
+});
 
 const OK: Card = { fixed: "", note: "No mistake.", tag: "OK" };
 
@@ -24,6 +28,7 @@ async function fakeOllama(
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(c)).on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      requests.push(body);
       res.setHeader("content-type", "application/json");
       const answer = (content: string) => res.end(JSON.stringify({ message: { role: "assistant", content } }));
       slot = slot.then(
@@ -330,6 +335,30 @@ test("speech that starts before the silence limit stops the easier question", as
   e.listening();
   await new Promise((r) => setTimeout(r, 150));
   expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！"]);
+});
+
+test("each card adds its grammar tag to the mistake bank file; OK cards add nothing", async () => {
+  const mistakeBank = join(mkdtempSync(join(tmpdir(), "hanashi-")), "mistakes.json");
+  const tags: Record<string, string> = { a: "past tense", b: "particle は/が", c: "past tense", d: "OK" };
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "1", "2", "3", "4"], (s) => ({ fixed: s, note: "n", tag: tags[s] })),
+    model: "x",
+    mistakeBank,
+  });
+  await e.start();
+  for (const s of "abcd") await e.say(s);
+  await vi.waitFor(() => expect(e.transcript[7].card).toBeDefined());
+  expect(JSON.parse(readFileSync(mistakeBank, "utf-8"))).toEqual({ "past tense": 2, "particle は/が": 1 });
+});
+
+test("the partner prompt includes the top 3 error tags from the mistake bank", async () => {
+  const mistakeBank = join(mkdtempSync(join(tmpdir(), "hanashi-")), "mistakes.json");
+  writeFileSync(mistakeBank, JSON.stringify({ "past tense": 5, "particle に": 1, "counters": 3, "て-form": 4 }));
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！"]), model: "x", mistakeBank });
+  await e.start();
+  const system = requests[0].messages[0].content;
+  for (const t of ["past tense", "て-form", "counters"]) expect(system).toContain(t);
+  expect(system).not.toContain("particle に");
 });
 
 test("a tap on a partner line shows an English translation, without a new turn", async () => {

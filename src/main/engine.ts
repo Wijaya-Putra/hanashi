@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export type Card = { fixed: string; note: string; tag: string }
@@ -16,6 +16,7 @@ type Opts = {
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order
   silenceMs?: number // silence after the partner stops talking that brings an easier question (default 8000)
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
+  mistakeBank?: string // JSON file of grammar tag -> count, filled from the cards
 }
 
 const SYSTEM =
@@ -173,6 +174,7 @@ export class TurnEngine {
         if (!card.fixed || !card.note || !card.tag) throw new Error('incomplete card')
         line.card = card
         this.changed()
+        if (card.tag !== 'OK') this.bank(card.tag)
       } catch {
         if (ctl.signal.aborted) return // the line stays in pending for the next run
         // Otherwise no card for this line. A down Ollama already shows as an error line from the reply.
@@ -180,6 +182,23 @@ export class TurnEngine {
       this.pending.shift()
     }
     if (this.cardCall === ctl) this.cardCall = undefined
+  }
+
+  private mistakes(): Record<string, number> {
+    const f = this.o.mistakeBank
+    return f && existsSync(f) ? JSON.parse(readFileSync(f, 'utf-8')) : {}
+  }
+
+  private bank(tag: string) {
+    const m = this.mistakes()
+    m[tag] = (m[tag] ?? 0) + 1
+    writeFileSync(this.o.mistakeBank!, JSON.stringify(m, null, 2))
+  }
+
+  // The 3 most frequent error tags, so the partner can steer the talk toward them.
+  private focus() {
+    const top = Object.entries(this.mistakes()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t]) => t)
+    return top.length ? `この学習者がよく間違える文法: ${top.join('、')}。自然な会話の中で、これを使う機会を作ってください。` : ''
   }
 
   private async chat(messages: { role: string; content: string }[], format?: object, signal?: AbortSignal) {
@@ -203,7 +222,7 @@ export class TurnEngine {
 
   private async reply(messages: { role: string; content: string }[]) {
     try {
-      const text = (await this.chat([{ role: 'system', content: SYSTEM }, ...messages]))
+      const text = (await this.chat([{ role: 'system', content: SYSTEM + this.focus() }, ...messages]))
         .replace(/\p{Extended_Pictographic}|\uFE0F|[*#`]/gu, '') // emoji and markdown would be read aloud
         .trim()
       this.push({ role: 'partner', text })
