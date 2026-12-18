@@ -19,6 +19,7 @@ type Opts = {
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
   profileFile?: string // remembered facts about the user; no file means no memory
   mistakeBank?: string // JSON file of grammar tag -> count, filled from the cards
+  onFacts?: (facts: Fact[], added: Fact[]) => void // profile changed: all facts, plus the new ones for the notice
 }
 
 const SYSTEM =
@@ -156,7 +157,8 @@ export class TurnEngine {
         const known = this.facts.map((f) => f.text).join('\n')
         const messages = [{ role: 'system', content: `${EXTRACT}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
         const { facts } = JSON.parse(await this.chat(messages, FACTS_FORMAT, ctl.signal)) as { facts: Fact[] }
-        const next = [...this.facts, ...facts.filter((f) => f.text && f.quote).map((f) => ({ text: f.text, quote: f.quote, sessions: 0 }))]
+        const fresh = facts.filter((f) => f.text && f.quote).map((f) => ({ text: f.text, quote: f.quote, sessions: 0 }))
+        const next = [...this.facts, ...fresh]
         if (next.length > PROFILE_LIMIT) {
           // The oldest facts become one. The profile changes only when the merge succeeds, so no fact is lost.
           const old = next.splice(0, next.length - PROFILE_LIMIT + 1)
@@ -165,8 +167,7 @@ export class TurnEngine {
           if (!m.text || !m.quote) throw new Error('incomplete merge')
           next.unshift({ text: m.text, quote: m.quote, sessions: Math.min(...old.map((f) => f.sessions)) })
         }
-        this.facts = next
-        saveProfile(this.o.profileFile, this.facts)
+        this.setFacts(next, fresh.filter((f) => next.includes(f)))
       }
       this.extracted = upTo
       this.extractDue = false
@@ -174,6 +175,21 @@ export class TurnEngine {
       if (!ctl.signal.aborted) this.extractDue = false // a bad answer: the next run (turn 10 more, or close) tries these lines again
     }
     if (this.extractCall === ctl) this.extractCall = undefined
+  }
+
+  // Memory screen and notice: facts are found by their text, so a merge or delete in between cannot hit the wrong fact.
+  editFact(text: string, to: string) {
+    if (to.trim()) this.setFacts(this.facts.map((f) => (f.text === text ? { ...f, text: to.trim() } : f)))
+  }
+
+  deleteFact(text: string) {
+    this.setFacts(this.facts.filter((f) => f.text !== text))
+  }
+
+  private setFacts(facts: Fact[], added: Fact[] = []) {
+    this.facts = facts
+    if (this.o.profileFile) saveProfile(this.o.profileFile, facts)
+    this.o.onFacts?.(facts, added)
   }
 
   // shortcut: the summary call does not yield to a reply like the card call does; fine at one call per 20 turns.
