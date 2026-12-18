@@ -34,8 +34,19 @@ const SERVICES: Service[] = [
   },
 ]
 const started: ChildProcess[] = []
+let closeEngine: (() => Promise<void>) | undefined
+let closed = false
 
-app.on('before-quit', () => started.splice(0).forEach((c) => void stopService(c))) // stops only what this app started
+app.on('before-quit', (e) => {
+  // Fact extraction runs once on close (at most 15 s), then the app quits for real.
+  if (!closed && closeEngine) {
+    e.preventDefault()
+    closed = true
+    void Promise.race([closeEngine(), new Promise((r) => setTimeout(r, 15000))]).finally(() => app.quit())
+    return
+  }
+  started.splice(0).forEach((c) => void stopService(c)) // stops only what this app started
+})
 
 app.whenReady().then(() => {
   const win = new BrowserWindow({
@@ -51,7 +62,12 @@ app.whenReady().then(() => {
     whisperUrl: 'http://127.0.0.1:8080',
     onChange: (t) => win.webContents.send('transcript', t),
     onAudio: (wav) => win.webContents.send('audio', wav),
+    onFacts: (facts, added) => win.webContents.send('facts', facts, added),
+    sessionDir: join(app.getPath('userData'), 'sessions'),
+    profileFile: join(app.getPath('userData'), 'profile.json'),
+    mistakeBank: join(app.getPath('userData'), 'mistakes.json'),
   })
+  closeEngine = () => engine.close()
   // The window opens at once. The first turn waits until the services answer.
   const ready = Promise.all(
     SERVICES.map((s) =>
@@ -66,7 +82,13 @@ app.whenReady().then(() => {
   ipcMain.handle('start', () => greeted.then(() => win.webContents.send('transcript', engine.transcript)))
   ipcMain.handle('say', (_e, text: string) => engine.say(text))
   ipcMain.handle('hear', (_e, samples: Float32Array) => engine.hear(samples))
+  ipcMain.handle('cancelSilence', () => engine.cancelSilence())
+  ipcMain.handle('translate', (_e, i: number) => engine.translate(i))
+  ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
   ipcMain.handle('settings', () => settings)
+  ipcMain.handle('facts', () => engine.facts)
+  ipcMain.handle('editFact', (_e, id: string, to: string) => engine.editFact(id, to))
+  ipcMain.handle('deleteFact', (_e, id: string) => engine.deleteFact(id))
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 })

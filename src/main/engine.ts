@@ -1,7 +1,16 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { CONFIRM_SESSIONS, Fact } from './fact'
+import { loadProfile, saveProfile } from './profile'
+
 export type Card = { fixed: string; note: string; tag: string }
-export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card }
+export type Ruby = { text: string; reading: string }[]
+export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card; translation?: string; ruby?: Ruby }
 
 class VoiceNotFound extends Error {}
+// Ollama answered, but with an error (for example, the model failed to load).
+class OllamaFailed extends Error {}
 
 type Opts = {
   ollamaUrl: string
@@ -10,17 +19,57 @@ type Opts = {
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order
+  silenceMs?: number // silence after the partner stops talking that brings an easier question (default 8000)
+  sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
+  profileFile?: string // remembered facts about the user; no file means no memory
+  mistakeBank?: string // JSON file of grammar tag -> count, filled from the cards
+  onFacts?: (facts: Fact[], added: Fact[]) => void // profile changed: all facts, plus the new ones for the notice
 }
 
 const SYSTEM =
-  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。絵文字とマークダウンは使わないでください。'
+  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。'
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
+const EASIER = '（相手は答えられませんでした。前の質問より、もっとやさしくて短い質問を一つだけしてください。）'
 const CORRECT =
   'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
+const SUMMARIZE =
+  'Summarize this Japanese conversation in a few short English sentences: the topics and the facts the learner told. The first message can be the summary so far: keep its content.'
+const SUMMARY_EVERY = 20 // user turns
+const EXTRACT_EVERY = 10 // user turns
+const EXTRACT =
+  'List new facts about the learner from these lines the learner said in Japanese: name, home, work, family, hobbies, likes, plans. Return JSON. "facts": a list. Each fact has "text": one short English line, and "quote": the exact words of the learner. Skip facts in the known list. Return an empty list when there is no new fact.'
+const PROFILE_LIMIT = 30 // facts; about 400 tokens in the prompt
+const MERGE =
+  'Merge these facts about a learner into one short English line. Return JSON. "text": the merged line. "quote": the most useful source quote of these facts.'
+const FACT_FORMAT = {
+  type: 'object',
+  properties: { text: { type: 'string' }, quote: { type: 'string' } },
+  required: ['text', 'quote'],
+}
+const FACTS_FORMAT = {
+  type: 'object',
+  properties: {
+    facts: { type: 'array', items: FACT_FORMAT },
+  },
+  required: ['facts'],
+}
 const CARD_FORMAT = {
   type: 'object',
   properties: { fixed: { type: 'string' }, note: { type: 'string' }, tag: { type: 'string' } },
   required: ['fixed', 'note', 'tag'],
+}
+const TRANSLATE = 'Translate this Japanese line into natural English. Return only the English translation.'
+const FURIGANA =
+  'Split this Japanese line into parts, in order, so that the parts joined give the exact line. "reading": the hiragana reading for a part with kanji, or "" for a part without kanji. Return JSON.'
+const RUBY_FORMAT = {
+  type: 'object',
+  properties: {
+    parts: {
+      type: 'array',
+      items: { type: 'object', properties: { text: { type: 'string' }, reading: { type: 'string' } }, required: ['text', 'reading'] },
+    },
+  },
+  required: ['parts'],
 }
 
 // Headless turn engine. Text in, transcript out. Model service errors become transcript lines.
@@ -28,21 +77,166 @@ export class TurnEngine {
   transcript: Line[] = []
   private pending: Line[] = [] // user lines that wait for a card
   private cardCall?: AbortController
-  constructor(private o: Opts) {}
+  private silence?: NodeJS.Timeout
+  summary = '' // rolling summary of the lines before `summarized`
+  private summarized = 0
+  private file?: string
+  facts: Fact[] = []
+  private extracted = 0 // user lines before this transcript index are extracted
+  private extractDue = false
+  private extractCall?: AbortController
+  private pastSummaries: string[] = [] // the last 3 earlier sessions, oldest first
+  private replying: Promise<void> = Promise.resolve() // the last reply in line: one reply at a time
+  private idle = new AbortController() // a reply aborts it: summary, translation and furigana calls stop and run again after the reply
+  constructor(private o: Opts) {
+    if (o.profileFile) {
+      try {
+        this.facts = loadProfile(o.profileFile)
+      } catch (e) {
+        // No memory this session, and the file stays as it is, so the user can fix it.
+        this.transcript.push({ role: 'error', text: `The profile file ${o.profileFile} is broken (${(e as Error).message}). Fix or delete it and restart the app.` })
+        this.o = { ...this.o, profileFile: undefined }
+      }
+    }
+    if (o.mistakeBank) {
+      try {
+        this.mistakes()
+      } catch (e) {
+        // No mistake bank this session, and the file stays as it is, so the user can fix it.
+        this.transcript.push({ role: 'error', text: `The mistake bank file ${o.mistakeBank} is broken (${(e as Error).message}). Fix or delete it and restart the app.` })
+        this.o = { ...this.o, mistakeBank: undefined }
+      }
+    }
+    if (o.sessionDir) {
+      mkdirSync(o.sessionDir, { recursive: true })
+      // File names are ISO times, so name order is time order.
+      this.pastSummaries = readdirSync(o.sessionDir)
+        .filter((f) => f.endsWith('.json'))
+        .sort()
+        .map((f) => {
+          try {
+            return (JSON.parse(readFileSync(join(o.sessionDir!, f), 'utf-8')) as { summary?: string }).summary ?? ''
+          } catch {
+            return '' // a broken session file does not stop the app
+          }
+        })
+        .filter(Boolean)
+        .slice(-3)
+      this.file = join(o.sessionDir, `${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+    }
+  }
 
   start() {
-    return this.reply([{ role: 'user', content: GREET }])
+    return this.priority({ role: 'user', content: GREET })
   }
 
   async say(text: string) {
+    this.cancelSilence()
     const line: Line = { role: 'user', text }
+    // A session counts for fact confirmation only when the user talks: at the first user line, every fact is one session older.
+    if (!this.transcript.some((l) => l.role === 'user') && this.facts.length) this.setFacts(this.facts.map((f) => ({ ...f, sessions: f.sessions + 1 })))
     this.push(line)
     this.pending.push(line)
-    // The reply goes first. Ollama runs one request at a time, so a running card call stops and runs again later.
+    const turns = this.transcript.filter((l) => l.role === 'user').length
+    if (turns % EXTRACT_EVERY === 0) this.extractDue = true
+    await this.priority()
+    if (turns % SUMMARY_EVERY === 0) void this.summarize()
+  }
+
+  // A reply goes first. Ollama runs one request at a time, so running idle calls stop and run again after the reply.
+  // Replies wait in line, so a line said during the silence question gets its reply after that question.
+  private async priority(extra?: { role: string; content: string }) {
     this.cardCall?.abort()
     this.cardCall = undefined
-    await this.reply(this.history())
-    void this.correct()
+    this.extractCall?.abort()
+    this.idle.abort()
+    this.idle = new AbortController()
+    const r = (this.replying = this.replying.then(() => this.reply(extra)))
+    await r
+    if (this.replying !== r) return // a newer reply in line starts the idle work after it
+    // Extraction runs in idle time: after the reply and after all waiting cards.
+    void this.correct().then(() => {
+      if (this.extractDue && !this.pending.length) void this.extract()
+    })
+  }
+
+  // App close: keep the facts and a summary of the lines since the last extraction and summary.
+  // A running card call stops: the close work goes first under the quit time limit.
+  async close() {
+    this.cancelSilence()
+    this.cardCall?.abort()
+    this.cardCall = undefined
+    const rest = this.file && this.transcript.slice(this.summarized).some((l) => l.role === 'user')
+    await Promise.all([this.extract(), rest && this.summarize()])
+  }
+
+  // Facts from the user lines since the last run go into the profile file. The next say() stops it; it runs again later.
+  private async extract() {
+    if (!this.o.profileFile) return
+    this.extractCall?.abort()
+    const ctl = (this.extractCall = new AbortController())
+    const upTo = this.transcript.length
+    const lines = this.transcript.slice(this.extracted, upTo).filter((l) => l.role === 'user').map((l) => l.text)
+    try {
+      if (lines.length) {
+        const known = this.facts.map((f) => f.text).join('\n')
+        const messages = [{ role: 'system', content: `${EXTRACT}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
+        const { facts } = JSON.parse(await this.chat(messages, FACTS_FORMAT, ctl.signal)) as { facts: Fact[] }
+        const fresh: Fact[] = facts.filter((f) => f.text && f.quote).map((f) => ({ id: randomUUID(), text: f.text, quote: f.quote, sessions: 0 }))
+        let next = [...this.facts, ...fresh]
+        if (next.length > PROFILE_LIMIT) {
+          // The oldest facts become one. The profile changes only when the merge succeeds, so no fact is lost.
+          const old = next.slice(0, next.length - PROFILE_LIMIT + 1)
+          const merge = [{ role: 'system', content: MERGE }, { role: 'user', content: old.map((f) => `${f.text} (「${f.quote}」)`).join('\n') }]
+          const m = JSON.parse(await this.chat(merge, FACT_FORMAT, ctl.signal)) as Fact
+          if (!m.text || !m.quote) throw new Error('incomplete merge')
+          // An edit or delete during the merge call wins: an old fact that changed means a merge of stale text, so try again later.
+          if (old.some((f) => !fresh.includes(f) && !this.facts.includes(f))) throw new Error('facts changed during the merge')
+          const keep = (f: Fact) => !old.includes(f)
+          next = [{ id: randomUUID(), text: m.text, quote: m.quote, sessions: Math.min(...old.map((f) => f.sessions)) }, ...this.facts.filter(keep), ...fresh.filter(keep)]
+        }
+        this.setFacts(next, fresh.filter((f) => next.includes(f)))
+      }
+      this.extracted = upTo
+      this.extractDue = false
+    } catch {
+      if (!ctl.signal.aborted) this.extractDue = false // a bad answer: the next run (turn 10 more, or close) tries these lines again
+    }
+    if (this.extractCall === ctl) this.extractCall = undefined
+  }
+
+  // Memory screen and notice: facts are found by their id, so a merge or delete in between cannot hit the wrong fact.
+  editFact(id: string, to: string) {
+    if (to.trim()) this.setFacts(this.facts.map((f) => (f.id === id ? { ...f, text: to.trim() } : f)))
+  }
+
+  deleteFact(id: string) {
+    this.setFacts(this.facts.filter((f) => f.id !== id))
+  }
+
+  private setFacts(facts: Fact[], added: Fact[] = []) {
+    this.facts = facts
+    if (this.o.profileFile) saveProfile(this.o.profileFile, facts)
+    this.o.onFacts?.(facts, added)
+  }
+
+  private async summarize() {
+    const upTo = this.transcript.length
+    try {
+      const prev = this.summary ? [{ role: 'user', content: this.summary }] : []
+      const summary = (await this.idleChat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history()])).trim()
+      if (upTo <= this.summarized) return // a summary of more lines came first
+      this.summary = summary
+      this.summarized = upTo
+      this.save()
+    } catch {
+      // No new summary this time. The next one covers these lines too.
+    }
+  }
+
+  // Text only, written after every change, so a crash loses nothing.
+  private save() {
+    if (this.file) writeFileSync(this.file, JSON.stringify({ transcript: this.transcript, summary: this.summary }, null, 2))
   }
 
   // Speech in: 16 kHz mono samples from voice detection. The WAV stays in memory; no audio file is written.
@@ -63,13 +257,50 @@ export class TurnEngine {
     if (text) await this.say(text)
   }
 
+  // The user started to speak: no easier question now.
+  cancelSilence() {
+    clearTimeout(this.silence)
+  }
+
+  // Translate-on-tap: one extra model call. The translation stays on the line and is not part of the talk history.
+  async translate(i: number) {
+    const line = this.transcript[i]
+    if (!line || line.translation) return
+    try {
+      line.translation = (await this.idleChat([{ role: 'system', content: TRANSLATE }, { role: 'user', content: line.text }])).trim()
+      this.changed()
+    } catch (e) {
+      this.note(this.ollamaError(e))
+    }
+  }
+
+  // Furigana from the model: no dictionary dependency. A wrong split shows the plain line, not garbled text.
+  // shortcut: readings come from the model and can be wrong; use a dictionary (kuromoji) if users see bad readings.
+  async furigana(i: number) {
+    const line = this.transcript[i]
+    if (!line || line.ruby || !/\p{Script=Han}/u.test(line.text)) return
+    try {
+      const { parts } = JSON.parse(await this.idleChat([{ role: 'system', content: FURIGANA }, { role: 'user', content: line.text }], RUBY_FORMAT)) as { parts: Ruby }
+      if (parts.map((p) => p.text).join('') !== line.text) return
+      line.ruby = parts
+      this.changed()
+    } catch {
+      // No readings for this line; the line text still shows.
+    }
+  }
+
   note(text: string) {
     this.push({ role: 'error', text })
   }
 
   private push(l: Line) {
     this.transcript.push(l)
+    this.changed()
+  }
+
+  private changed() {
     this.o.onChange?.([...this.transcript])
+    this.save()
   }
 
   // Draft cards for the waiting user lines, oldest first. The next say() can stop it.
@@ -83,7 +314,8 @@ export class TurnEngine {
         const card = JSON.parse(await this.chat(messages, CARD_FORMAT, ctl.signal)) as Card
         if (!card.fixed || !card.note || !card.tag) throw new Error('incomplete card')
         line.card = card
-        this.o.onChange?.([...this.transcript])
+        this.changed()
+        if (card.tag !== 'OK') this.bank(card.tag)
       } catch {
         if (ctl.signal.aborted) return // the line stays in pending for the next run
         // Otherwise no card for this line. A down Ollama already shows as an error line from the reply.
@@ -93,40 +325,101 @@ export class TurnEngine {
     if (this.cardCall === ctl) this.cardCall = undefined
   }
 
+  private mistakes(): Record<string, number> {
+    const f = this.o.mistakeBank
+    return f && existsSync(f) ? JSON.parse(readFileSync(f, 'utf-8')) : {}
+  }
+
+  private bank(tag: string) {
+    if (!this.o.mistakeBank) return
+    const m = this.mistakes()
+    m[tag] = (m[tag] ?? 0) + 1
+    writeFileSync(this.o.mistakeBank!, JSON.stringify(m, null, 2))
+  }
+
+  // The 3 most frequent error tags, so the partner can steer the talk toward them.
+  private focus() {
+    const top = Object.entries(this.mistakes()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t]) => t)
+    return top.length ? `この学習者がよく間違える文法: ${top.join('、')}。自然な会話の中で、これを使う機会を作ってください。` : ''
+  }
+
   private async chat(messages: { role: string; content: string }[], format?: object, signal?: AbortSignal) {
     const r = await fetch(`${this.o.ollamaUrl}/api/chat`, {
       method: 'POST',
       signal,
       body: JSON.stringify({ model: this.o.model, stream: false, think: false, options: { num_ctx: 4096 }, format, messages }),
     })
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    if (!r.ok) throw new OllamaFailed(`HTTP ${r.status}: ${((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'no reason given'}`)
     return ((await r.json()) as { message: { content: string } }).message.content
   }
 
-  private history() {
-    return this.transcript
-      .filter((l) => l.role !== 'error')
-      .map((l) => ({ role: l.role === 'user' ? 'user' : 'assistant', content: l.text }))
+  private ollamaError(e: unknown) {
+    return e instanceof OllamaFailed
+      ? `Ollama at ${this.o.ollamaUrl} gave an error (${e.message}). Close other programs that use the graphics card and try again.`
+      : `Ollama is not reachable at ${this.o.ollamaUrl} (${(e as Error).message}). Start Ollama and try again.`
   }
 
-  private async reply(messages: { role: string; content: string }[]) {
+  // An idle call: a reply stops it, and it runs again after the reply.
+  private async idleChat(messages: { role: string; content: string }[], format?: object) {
+    for (;;) {
+      await this.replying
+      const signal = this.idle.signal
+      try {
+        return await this.chat(messages, format, signal)
+      } catch (e) {
+        if (!signal.aborted) throw e
+      }
+    }
+  }
+
+  // The rolling summary stands in for the lines it covers, so long talks fit the context.
+  private history() {
+    const summary = this.summary ? [{ role: 'system', content: `Conversation so far: ${this.summary}` }] : []
+    return summary.concat(this.transcript
+      .slice(this.summarized)
+      .filter((l) => l.role !== 'error')
+      .map((l) => ({ role: l.role === 'user' ? 'user' : 'assistant', content: l.text })))
+  }
+
+  // The partner prompt with what the partner remembers about the user.
+  private system() {
+    const facts = this.facts.map((f) => `- ${f.text}${f.sessions < CONFIRM_SESSIONS ? ' (unconfirmed: ask the user「〜ですよね？」before you rely on it)' : ''}`)
+    const past = this.pastSummaries.map((s) => `- ${s}`)
+    return [
+      SYSTEM + this.focus(),
+      ...(facts.length ? ['What you know about the user:', ...facts] : []),
+      ...(past.length ? ['Earlier sessions, oldest first:', ...past] : []),
+    ].join('\n')
+  }
+
+  // The history is read when the reply starts, so a reply that waited in line sees the replies before it.
+  private async reply(extra?: { role: string; content: string }) {
+    this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
     try {
-      const text = (await this.chat([{ role: 'system', content: SYSTEM }, ...messages]))
+      const text = (await this.chat([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])]))
         .replace(/\p{Extended_Pictographic}|\uFE0F|[*#`]/gu, '') // emoji and markdown would be read aloud
         .trim()
       this.push({ role: 'partner', text })
-      await this.speak(text)
+      const talkMs = await this.speak(text)
+      // Silence counts from the end of the partner voice. One easier question per silence; after it the partner waits for the user.
+      this.cancelSilence()
+      if (extra?.content === EASIER) return
+      this.silence = setTimeout(() => void this.priority({ role: 'user', content: EASIER }), talkMs + (this.o.silenceMs ?? 8000))
+      this.silence.unref?.()
     } catch (e) {
       this.push({
         role: 'error',
-        text: `Ollama is not reachable at ${this.o.ollamaUrl} (${(e as Error).message}). Start Ollama and try again.`,
+        text: this.ollamaError(e),
       })
     }
   }
 
+  // Returns the time in ms until the voice stops playing, from the WAV lengths.
   private async speak(text: string) {
     const v = this.o.voice
-    if (!v) return
+    if (!v) return 0
+    let first = 0
+    let played = 0
     try {
       const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { id: number }[] }[]
       const sp = speakers.find((s) => s.name === v.name)
@@ -139,7 +432,10 @@ export class TurnEngine {
         if (!q.ok) throw new Error(`HTTP ${q.status}`)
         const w = await fetch(`${v.url}/synthesis?speaker=${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await q.text() })
         if (!w.ok) throw new Error(`HTTP ${w.status}`)
-        this.o.onAudio?.(new Uint8Array(await w.arrayBuffer()))
+        const audio = new Uint8Array(await w.arrayBuffer())
+        first ||= Date.now()
+        if (audio.length > 44) played += ((audio.length - 44) / Buffer.from(audio).readUInt32LE(28)) * 1000
+        this.o.onAudio?.(audio)
       }
     } catch (e) {
       this.push({
@@ -150,6 +446,7 @@ export class TurnEngine {
             : `AivisSpeech voice failed at ${v.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
       })
     }
+    return Math.max(0, first + played - Date.now())
   }
 }
 
