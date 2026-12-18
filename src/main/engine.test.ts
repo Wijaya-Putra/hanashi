@@ -555,18 +555,6 @@ test("edit and delete on the memory screen change the profile file", async () =>
   expect(profile(profileFile).facts).toMatchObject([{ text: "Lives in Kyoto.", quote: "大阪", sessions: 5 }]);
 });
 
-test("an empty or unchanged edit saves nothing", async () => {
-  const profileFile = join(tmp(), "profile.json");
-  const before = JSON.stringify({ facts: [{ text: "Lives in Osaka.", quote: "大阪", sessions: 5 }] });
-  writeFileSync(profileFile, before);
-  const changes: unknown[] = [];
-  const e = new TurnEngine({ ollamaUrl: await fakeOllama([]), model: "x", profileFile, onFacts: (f) => changes.push(f) });
-  e.editFact(e.facts[0].id, "   ");
-  e.editFact(e.facts[0].id, " Lives in Osaka. ");
-  expect(readFileSync(profileFile, "utf8")).toBe(before);
-  expect(changes).toEqual([]);
-});
-
 test("edit and delete change only the chosen fact when two facts have the same text", async () => {
   const profileFile = join(tmp(), "profile.json");
   const tea = { text: "Likes tea.", quote: "お茶が好き", sessions: 5 };

@@ -3,9 +3,12 @@ import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line } from '../main/engine'
-import { CONFIRM_SESSIONS, newFacts, type Fact } from '../main/fact'
+import { CONFIRM_SESSIONS, type Fact } from '../main/fact'
+import { leaveMemory, newFacts } from './newFacts'
 import { changedPart } from './changedPart'
 import { errorTitle } from './errorTitle'
+
+const PROFILE_LIMIT = 30 // mirrors PROFILE_LIMIT in src/main/engine.ts
 
 const draftLabel = (
   <span className="rounded border border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted">DRAFT</span>
@@ -51,6 +54,7 @@ const icon = (d: string) => (
 function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [draft, setDraft] = useState('')
+  const canSave = draft.trim() !== '' && draft.trim() !== f.text // an empty or unchanged text saves nothing
   const left = CONFIRM_SESSIONS - f.sessions
   const iconButton = 'flex size-10 items-center justify-center rounded-lg hover:bg-paper'
   const pill = 'inline-flex min-h-11 items-center justify-center rounded-[22px] text-sm'
@@ -90,7 +94,8 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
           className="flex flex-col gap-[18px]"
           onSubmit={(e) => {
             e.preventDefault()
-            void api.editFact(f.id, draft) // the engine ignores an empty or unchanged text
+            if (!canSave) return // Enter in the text box submits too
+            void api.editFact(f.id, draft)
             close()
           }}
         >
@@ -130,7 +135,7 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
             <button type="button" className={`${pill} border border-line-strong px-5`} onClick={close}>
               Cancel
             </button>
-            <button type="submit" className={`${pill} bg-ink px-5 font-semibold text-paper`}>
+            <button type="submit" disabled={!canSave} className={`${pill} bg-ink px-5 font-semibold text-paper disabled:opacity-40`}>
               Save
             </button>
           </div>
@@ -141,12 +146,12 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
 }
 
 // Buttons, not links: the app has no routing.
-function Sidebar({ memory, go, fresh }: { memory: boolean; go: (memory: boolean) => void; fresh: number }) {
+function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: boolean) => void; newFactCount: number }) {
   const link = (active: boolean) =>
     `flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2.5 text-left hover:text-red ${active ? 'bg-nav-active font-semibold' : ''}`
   return (
     <aside className="flex w-[232px] flex-none flex-col gap-7 border-r border-line px-[22px] py-7">
-      <div className="flex items-center gap-2.5 font-mincho text-[20px]">
+      <div className="flex items-center gap-2.5 font-mincho text-[20px] font-semibold">
         <div className="flex size-9 items-center justify-center rounded-lg bg-ink text-paper">話</div>
         <div className="tracking-[0.02em]">Hanashi</div>
       </div>
@@ -164,7 +169,7 @@ function Sidebar({ memory, go, fresh }: { memory: boolean; go: (memory: boolean)
             <path d="M8 9h8M8 13h5" />
           </svg>
           Memory
-          {fresh > 0 && <span className="ml-auto rounded-[10px] bg-red px-2 py-px text-[12px] font-normal text-white">{fresh} new</span>}
+          {newFactCount > 0 && <span className="ml-auto rounded-[10px] bg-red px-2 py-px text-[12px] font-normal text-white">{newFactCount} new</span>}
         </button>
       </nav>
       <div className="mt-auto flex items-center gap-2 text-[12px] leading-normal text-muted">
@@ -175,7 +180,7 @@ function Sidebar({ memory, go, fresh }: { memory: boolean; go: (memory: boolean)
   )
 }
 
-function Memory({ facts, fresh }: { facts: Fact[]; fresh: string[] }) {
+function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) {
   const [unconfirmedOnly, setUnconfirmedOnly] = useState(false)
   const unconfirmed = facts.filter((f) => f.sessions < CONFIRM_SESSIONS)
   const filter = (pressed: boolean) =>
@@ -190,10 +195,10 @@ function Memory({ facts, fresh }: { facts: Fact[]; fresh: string[] }) {
         <div className="flex min-w-[300px] flex-col gap-1.5">
           <div className="flex justify-between gap-3 text-[12px] text-muted">
             <span>Profile size</span>
-            <span>{facts.length} of ~30 facts</span>
+            <span>{facts.length} of ~{PROFILE_LIMIT} facts</span>
           </div>
           <div className="h-1.5 rounded-[3px] bg-line">
-            <div className="h-1.5 rounded-[3px] bg-accent" style={{ width: `${Math.min(100, (facts.length / 30) * 100)}%` }} />
+            <div className="h-1.5 rounded-[3px] bg-accent" style={{ width: `${Math.min(100, (facts.length / PROFILE_LIMIT) * 100)}%` }} />
           </div>
         </div>
       </header>
@@ -208,7 +213,7 @@ function Memory({ facts, fresh }: { facts: Fact[]; fresh: string[] }) {
           </button>
         </div>
         {(unconfirmedOnly ? unconfirmed : facts).map((f) => (
-          <FactCard key={f.id} f={f} isNew={fresh.includes(f.id)} />
+          <FactCard key={f.id} f={f} isNew={newFactIds.includes(f.id)} />
         ))}
         {!facts.length && <p className="text-muted">No facts yet.</p>}
       </section>
@@ -218,7 +223,8 @@ function Memory({ facts, fresh }: { facts: Fact[]; fresh: string[] }) {
 
 function App() {
   const [facts, setFacts] = useState<Fact[]>([])
-  const [fresh, setFresh] = useState<string[]>([]) // ids of the new facts
+  const [newFactIds, setNewFactIds] = useState<string[]>([])
+  const seenOnOpen = useRef<string[]>([]) // new-fact ids when Memory was opened
   const [memory, setMemory] = useState(false)
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
@@ -261,7 +267,7 @@ function App() {
     api.settings().then((s) => setPartner(s.voice))
     api.onFacts((f, added) => {
       setFacts(f)
-      setFresh((n) => newFacts(n, f, added))
+      setNewFactIds((n) => newFacts(n, f, added))
     })
     api.start().then(() => ((busyRef.current = false), setBusy(false)))
     // Headphones only: the partner voice must not reach the microphone.
@@ -301,16 +307,17 @@ function App() {
 
   const shell = (screen: ReactNode) => (
     <div className="flex h-screen bg-paper font-sans text-[14px] text-ink">
-      <Sidebar memory={memory} go={go} fresh={memory ? 0 : fresh.length} />
+      <Sidebar memory={memory} go={go} newFactCount={memory ? 0 : newFactIds.length} />
       {screen}
     </div>
   )
   // Opening Memory clears the count; the NEW tags stay until the learner leaves Memory.
   function go(toMemory: boolean) {
-    if (memory && !toMemory) setFresh([])
+    if (!memory && toMemory) seenOnOpen.current = newFactIds
+    if (memory && !toMemory) setNewFactIds((n) => leaveMemory(n, seenOnOpen.current))
     setMemory(toMemory)
   }
-  if (memory) return shell(<Memory facts={facts} fresh={fresh} />)
+  if (memory) return shell(<Memory facts={facts} newFactIds={newFactIds} />)
 
   return shell(
     <div className="flex min-w-0 flex-1 flex-col">
@@ -402,7 +409,7 @@ function App() {
           </div>
           )
         })}
-        {busy && <p className="text-gray-400">…</p>}
+        {busy && <p className="text-muted">…</p>}
         </div>
       </div>
       <footer className="flex flex-col gap-3 border-t border-line bg-paper-2 px-8 pt-3.5 pb-[18px]">
@@ -418,7 +425,7 @@ function App() {
         <label htmlFor="msg" className="sr-only">
           Type a message
         </label>
-        <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5">
+        <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent">
           <input
             id="msg"
             lang="ja"
