@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { CONFIRM_SESSIONS, Fact, loadProfile, saveProfile } from './profile'
+import { CONFIRM_SESSIONS, Fact } from './fact'
+import { loadProfile, saveProfile } from './profile'
 
 export type Card = { fixed: string; note: string; tag: string }
 export type Ruby = { text: string; reading: string }[]
@@ -45,10 +47,7 @@ const FACT_FORMAT = {
 const FACTS_FORMAT = {
   type: 'object',
   properties: {
-    facts: {
-      type: 'array',
-      items: { type: 'object', properties: { text: { type: 'string' }, quote: { type: 'string' } }, required: ['text', 'quote'] },
-    },
+    facts: { type: 'array', items: FACT_FORMAT },
   },
   required: ['facts'],
 }
@@ -85,16 +84,25 @@ export class TurnEngine {
   private extractDue = false
   private extractCall?: AbortController
   private pastSummaries: string[] = [] // the last 3 earlier sessions, oldest first
+  private replying: Promise<void> = Promise.resolve() // the last reply in line: one reply at a time
+  private idle = new AbortController() // a reply aborts it: summary, translation and furigana calls stop and run again after the reply
   constructor(private o: Opts) {
     if (o.profileFile) {
       try {
-        // Each engine is one session: every known fact is one session older.
-        this.facts = loadProfile(o.profileFile).map((f) => ({ ...f, sessions: f.sessions + 1 }))
-        if (this.facts.length) saveProfile(o.profileFile, this.facts)
+        this.facts = loadProfile(o.profileFile)
       } catch (e) {
         // No memory this session, and the file stays as it is, so the user can fix it.
         this.transcript.push({ role: 'error', text: `The profile file ${o.profileFile} is broken (${(e as Error).message}). Fix or delete it and restart the app.` })
-        this.o = { ...o, profileFile: undefined }
+        this.o = { ...this.o, profileFile: undefined }
+      }
+    }
+    if (o.mistakeBank) {
+      try {
+        this.mistakes()
+      } catch (e) {
+        // No mistake bank this session, and the file stays as it is, so the user can fix it.
+        this.transcript.push({ role: 'error', text: `The mistake bank file ${o.mistakeBank} is broken (${(e as Error).message}). Fix or delete it and restart the app.` })
+        this.o = { ...this.o, mistakeBank: undefined }
       }
     }
     if (o.sessionDir) {
@@ -117,32 +125,47 @@ export class TurnEngine {
   }
 
   start() {
-    return this.reply([{ role: 'user', content: GREET }])
+    return this.priority({ role: 'user', content: GREET })
   }
 
   async say(text: string) {
-    this.listening()
+    this.cancelSilence()
     const line: Line = { role: 'user', text }
+    // A session counts for fact confirmation only when the user talks: at the first user line, every fact is one session older.
+    if (!this.transcript.some((l) => l.role === 'user') && this.facts.length) this.setFacts(this.facts.map((f) => ({ ...f, sessions: f.sessions + 1 })))
     this.push(line)
     this.pending.push(line)
-    // The reply goes first. Ollama runs one request at a time, so a running card call stops and runs again later.
+    const turns = this.transcript.filter((l) => l.role === 'user').length
+    if (turns % EXTRACT_EVERY === 0) this.extractDue = true
+    await this.priority()
+    if (turns % SUMMARY_EVERY === 0) void this.summarize()
+  }
+
+  // A reply goes first. Ollama runs one request at a time, so running idle calls stop and run again after the reply.
+  // Replies wait in line, so a line said during the silence question gets its reply after that question.
+  private async priority(extra?: { role: string; content: string }) {
     this.cardCall?.abort()
     this.cardCall = undefined
     this.extractCall?.abort()
-    await this.reply(this.history())
-    const turns = this.transcript.filter((l) => l.role === 'user').length
-    if (turns % EXTRACT_EVERY === 0) this.extractDue = true
+    this.idle.abort()
+    this.idle = new AbortController()
+    const r = (this.replying = this.replying.then(() => this.reply(extra)))
+    await r
+    if (this.replying !== r) return // a newer reply in line starts the idle work after it
     // Extraction runs in idle time: after the reply and after all waiting cards.
     void this.correct().then(() => {
       if (this.extractDue && !this.pending.length) void this.extract()
     })
-    if (turns % SUMMARY_EVERY === 0) void this.summarize()
   }
 
-  // App close: keep the facts from the lines since the last extraction.
+  // App close: keep the facts and a summary of the lines since the last extraction and summary.
+  // A running card call stops: the close work goes first under the quit time limit.
   async close() {
-    this.listening()
-    await this.extract()
+    this.cancelSilence()
+    this.cardCall?.abort()
+    this.cardCall = undefined
+    const rest = this.file && this.transcript.slice(this.summarized).some((l) => l.role === 'user')
+    await Promise.all([this.extract(), rest && this.summarize()])
   }
 
   // Facts from the user lines since the last run go into the profile file. The next say() stops it; it runs again later.
@@ -157,15 +180,18 @@ export class TurnEngine {
         const known = this.facts.map((f) => f.text).join('\n')
         const messages = [{ role: 'system', content: `${EXTRACT}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
         const { facts } = JSON.parse(await this.chat(messages, FACTS_FORMAT, ctl.signal)) as { facts: Fact[] }
-        const fresh = facts.filter((f) => f.text && f.quote).map((f) => ({ text: f.text, quote: f.quote, sessions: 0 }))
-        const next = [...this.facts, ...fresh]
+        const fresh: Fact[] = facts.filter((f) => f.text && f.quote).map((f) => ({ id: randomUUID(), text: f.text, quote: f.quote, sessions: 0 }))
+        let next = [...this.facts, ...fresh]
         if (next.length > PROFILE_LIMIT) {
           // The oldest facts become one. The profile changes only when the merge succeeds, so no fact is lost.
-          const old = next.splice(0, next.length - PROFILE_LIMIT + 1)
+          const old = next.slice(0, next.length - PROFILE_LIMIT + 1)
           const merge = [{ role: 'system', content: MERGE }, { role: 'user', content: old.map((f) => `${f.text} (「${f.quote}」)`).join('\n') }]
           const m = JSON.parse(await this.chat(merge, FACT_FORMAT, ctl.signal)) as Fact
           if (!m.text || !m.quote) throw new Error('incomplete merge')
-          next.unshift({ text: m.text, quote: m.quote, sessions: Math.min(...old.map((f) => f.sessions)) })
+          // An edit or delete during the merge call wins: an old fact that changed means a merge of stale text, so try again later.
+          if (old.some((f) => !fresh.includes(f) && !this.facts.includes(f))) throw new Error('facts changed during the merge')
+          const keep = (f: Fact) => !old.includes(f)
+          next = [{ id: randomUUID(), text: m.text, quote: m.quote, sessions: Math.min(...old.map((f) => f.sessions)) }, ...this.facts.filter(keep), ...fresh.filter(keep)]
         }
         this.setFacts(next, fresh.filter((f) => next.includes(f)))
       }
@@ -177,13 +203,13 @@ export class TurnEngine {
     if (this.extractCall === ctl) this.extractCall = undefined
   }
 
-  // Memory screen and notice: facts are found by their text, so a merge or delete in between cannot hit the wrong fact.
-  editFact(text: string, to: string) {
-    if (to.trim()) this.setFacts(this.facts.map((f) => (f.text === text ? { ...f, text: to.trim() } : f)))
+  // Memory screen and notice: facts are found by their id, so a merge or delete in between cannot hit the wrong fact.
+  editFact(id: string, to: string) {
+    if (to.trim()) this.setFacts(this.facts.map((f) => (f.id === id ? { ...f, text: to.trim() } : f)))
   }
 
-  deleteFact(text: string) {
-    this.setFacts(this.facts.filter((f) => f.text !== text))
+  deleteFact(id: string) {
+    this.setFacts(this.facts.filter((f) => f.id !== id))
   }
 
   private setFacts(facts: Fact[], added: Fact[] = []) {
@@ -192,12 +218,13 @@ export class TurnEngine {
     this.o.onFacts?.(facts, added)
   }
 
-  // shortcut: the summary call does not yield to a reply like the card call does; fine at one call per 20 turns.
   private async summarize() {
     const upTo = this.transcript.length
     try {
       const prev = this.summary ? [{ role: 'user', content: this.summary }] : []
-      this.summary = (await this.chat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history()])).trim()
+      const summary = (await this.idleChat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history()])).trim()
+      if (upTo <= this.summarized) return // a summary of more lines came first
+      this.summary = summary
       this.summarized = upTo
       this.save()
     } catch {
@@ -229,7 +256,7 @@ export class TurnEngine {
   }
 
   // The user started to speak: no easier question now.
-  listening() {
+  cancelSilence() {
     clearTimeout(this.silence)
   }
 
@@ -238,7 +265,7 @@ export class TurnEngine {
     const line = this.transcript[i]
     if (!line || line.translation) return
     try {
-      line.translation = (await this.chat([{ role: 'system', content: TRANSLATE }, { role: 'user', content: line.text }])).trim()
+      line.translation = (await this.idleChat([{ role: 'system', content: TRANSLATE }, { role: 'user', content: line.text }])).trim()
       this.changed()
     } catch (e) {
       this.note(`Ollama is not reachable at ${this.o.ollamaUrl} (${(e as Error).message}). Start Ollama and try again.`)
@@ -251,7 +278,7 @@ export class TurnEngine {
     const line = this.transcript[i]
     if (!line || line.ruby || !/\p{Script=Han}/u.test(line.text)) return
     try {
-      const { parts } = JSON.parse(await this.chat([{ role: 'system', content: FURIGANA }, { role: 'user', content: line.text }], RUBY_FORMAT)) as { parts: Ruby }
+      const { parts } = JSON.parse(await this.idleChat([{ role: 'system', content: FURIGANA }, { role: 'user', content: line.text }], RUBY_FORMAT)) as { parts: Ruby }
       if (parts.map((p) => p.text).join('') !== line.text) return
       line.ruby = parts
       this.changed()
@@ -302,6 +329,7 @@ export class TurnEngine {
   }
 
   private bank(tag: string) {
+    if (!this.o.mistakeBank) return
     const m = this.mistakes()
     m[tag] = (m[tag] ?? 0) + 1
     writeFileSync(this.o.mistakeBank!, JSON.stringify(m, null, 2))
@@ -321,6 +349,19 @@ export class TurnEngine {
     })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return ((await r.json()) as { message: { content: string } }).message.content
+  }
+
+  // An idle call: a reply stops it, and it runs again after the reply.
+  private async idleChat(messages: { role: string; content: string }[], format?: object) {
+    for (;;) {
+      await this.replying
+      const signal = this.idle.signal
+      try {
+        return await this.chat(messages, format, signal)
+      } catch (e) {
+        if (!signal.aborted) throw e
+      }
+    }
   }
 
   // The rolling summary stands in for the lines it covers, so long talks fit the context.
@@ -343,16 +384,18 @@ export class TurnEngine {
     ].join('\n')
   }
 
-  private async reply(messages: { role: string; content: string }[]) {
+  // The history is read when the reply starts, so a reply that waited in line sees the replies before it.
+  private async reply(extra?: { role: string; content: string }) {
+    this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
     try {
-      const text = (await this.chat([{ role: 'system', content: this.system() }, ...messages]))
+      const text = (await this.chat([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])]))
         .replace(/\p{Extended_Pictographic}|\uFE0F|[*#`]/gu, '') // emoji and markdown would be read aloud
         .trim()
       this.push({ role: 'partner', text })
       const talkMs = await this.speak(text)
       // Silence counts from the end of the partner voice. Each easier question arms the timer again: the talk never ends by itself.
-      this.listening()
-      this.silence = setTimeout(() => void this.reply([...this.history(), { role: 'user', content: EASIER }]), talkMs + (this.o.silenceMs ?? 8000))
+      this.cancelSilence()
+      this.silence = setTimeout(() => void this.priority({ role: 'user', content: EASIER }), talkMs + (this.o.silenceMs ?? 8000))
       this.silence.unref?.()
     } catch (e) {
       this.push({
