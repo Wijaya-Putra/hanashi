@@ -1,9 +1,29 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line } from '../main/engine'
 import { CONFIRM_SESSIONS, type Fact } from '../main/fact'
+import { leaveMemory, newFacts } from './newFacts'
+import { changedPart } from './changedPart'
+import { errorTitle } from './errorTitle'
+import { ArrowRight, Check, CircleAlert, Mic, NotebookText, Pencil, Trash2 } from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Progress } from '@/components/ui/progress'
+import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+
+const PROFILE_LIMIT = 30 // mirrors PROFILE_LIMIT in src/main/engine.ts
+
+const draftLabel = (
+  <Badge variant="outline" className="rounded border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted-foreground">DRAFT</Badge>
+)
 const api = (window as unknown as {
   hanashi: {
     start(): Promise<void>
@@ -12,7 +32,7 @@ const api = (window as unknown as {
     cancelSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
-    settings(): Promise<{ pushToTalk: string }>
+    settings(): Promise<{ pushToTalk: string; voice: string }>
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
     facts(): Promise<Fact[]>
@@ -35,73 +55,163 @@ function enqueue(wav: Uint8Array) {
   )
 }
 
-// The fact line with an Edit button. Edit turns it into a text box: Enter saves, Escape keeps the old line.
-// (Electron has no window.prompt.)
-function FactText({ f, onEdit }: { f: Fact; onEdit?: () => void }) {
-  const [draft, setDraft] = useState<string>()
-  if (draft === undefined)
-    return (
-      <>
-        {f.text}
-        <button className="ml-2 text-xs text-blue-600" onClick={() => setDraft(f.text)}>
-          Edit
-        </button>
-      </>
-    )
+// The shadcn/ui Dialog keeps focus inside and closes on Escape. (Electron has no window.prompt.)
+function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const canSave = draft.trim() !== '' && draft.trim() !== f.text // an empty or unchanged text saves nothing
+  const left = CONFIRM_SESSIONS - f.sessions
+  const pill = 'min-h-11 rounded-[22px] px-5'
   return (
-    <input
-      autoFocus
-      className="rounded border px-1"
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => setDraft(undefined)}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') setDraft(undefined)
-        if (e.key !== 'Enter') return
-        if (draft.trim() && draft !== f.text) (void api.editFact(f.id, draft), onEdit?.())
-        setDraft(undefined)
-      }}
-    />
+    <Card className="flex-row items-start gap-3.5 border-line px-4 py-3.5 shadow-none">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {isNew && <Badge variant="destructive" className="rounded-[10px] text-[11px] font-semibold tracking-[0.06em]">NEW</Badge>}
+          <span className="text-[15px] font-medium">{f.text}</span>
+          {left > 0 && (
+            <Badge className="rounded bg-red-soft px-[7px] text-[11px] font-semibold text-red-ink">
+              Unconfirmed · {left} {left === 1 ? 'session' : 'sessions'} left
+            </Badge>
+          )}
+        </div>
+        <div lang="ja" className="font-jp text-[13px] text-muted-foreground">「{f.quote}」</div>
+      </div>
+      <div className="flex gap-0.5">
+        <Button variant="ghost" size="icon-lg" aria-label="Edit fact" className="text-ink-2" onClick={() => (setDraft(f.text), setEditing(true))}>
+          <Pencil />
+        </Button>
+        <Button variant="ghost" size="icon-lg" aria-label="Delete fact" className="text-red-ink" onClick={() => api.deleteFact(f.id)}>
+          <Trash2 />
+        </Button>
+      </div>
+      <Dialog open={editing} onOpenChange={setEditing}>
+        <DialogContent className="max-w-[520px] gap-[18px] rounded-[18px] border-0 bg-card px-7 py-[26px] sm:max-w-[520px]">
+          <form
+            className="flex flex-col gap-[18px]"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!canSave) return // Enter in the text box submits too
+              void api.editFact(f.id, draft)
+              setEditing(false)
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle className="text-xl">Edit fact</DialogTitle>
+              <DialogDescription className="sr-only">Change the fact text. The source quote stays the same.</DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor={`fact-${f.id}`} className="text-[13px] font-semibold">Fact</Label>
+              <Input id={`fact-${f.id}`} className="h-[46px] rounded-[10px] px-3.5 text-[15px] md:text-[15px]" value={draft} onChange={(e) => setDraft(e.target.value)} />
+              <span className="text-xs text-muted-foreground">One short line in English. The partner reads this before every talk.</span>
+            </div>
+            <div className="flex flex-col gap-1.5 rounded-xl bg-paper px-3.5 py-3">
+              <span className="text-xs text-muted-foreground">Where it came from</span>
+              <span lang="ja" className="font-jp text-base">「{f.quote}」</span>
+            </div>
+            <DialogFooter className="items-center border-t border-line-soft pt-1.5 sm:justify-start">
+              <Button type="button" variant="ghost" className={`${pill} mr-auto px-3 text-red-ink`} onClick={() => (void api.deleteFact(f.id), setEditing(false))}>
+                Delete fact
+              </Button>
+              <Button type="button" variant="outline" className={`${pill} border-line-strong bg-card shadow-none`} onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={!canSave} className={`${pill} bg-ink font-semibold text-paper hover:bg-ink/90 disabled:opacity-40`}>
+                Save
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </Card>
   )
 }
 
-function Memory({ facts, close }: { facts: Fact[]; close: () => void }) {
+// Buttons, not links: the app has no routing.
+function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: boolean) => void; newFactCount: number }) {
+  const navItem = (active: boolean) =>
+    `h-auto min-h-11 justify-start gap-2.5 rounded-lg px-3 py-2.5 text-[14px] hover:bg-transparent hover:text-red [&_svg:not([class*='size-'])]:size-[18px] ${active ? 'bg-nav-active font-semibold hover:bg-nav-active' : 'font-normal'}`
   return (
-    <div className="flex h-screen flex-col gap-2 p-4">
-      <button className="self-end text-sm text-blue-600" onClick={close}>
-        Back to talk
-      </button>
-      <h1 className="font-bold">Memory ({facts.length} facts)</h1>
-      <ul className="flex-1 space-y-2 overflow-y-auto">
-        {facts.map((f) => (
-          <li key={f.id} className="rounded border p-2">
-            <p>
-              <FactText f={f} /> {f.sessions < CONFIRM_SESSIONS && <span className="text-xs text-gray-400">unconfirmed</span>}
-            </p>
-            <p className="text-sm text-gray-500">「{f.quote}」</p>
-            <button className="text-xs text-red-600" onClick={() => api.deleteFact(f.id)}>
-              Delete
-            </button>
-          </li>
+    <aside className="flex w-[232px] flex-none flex-col gap-7 border-r border-line px-[22px] py-7">
+      <div className="flex items-center gap-2.5 font-mincho text-[20px] font-semibold">
+        <div className="flex size-9 items-center justify-center rounded-lg bg-ink text-paper">話</div>
+        <div className="tracking-[0.02em]">Hanashi</div>
+      </div>
+      <nav aria-label="Main" className="flex flex-col gap-1">
+        <Button variant="ghost" className={navItem(!memory)} aria-current={!memory ? 'page' : undefined} onClick={() => go(false)}>
+          <Mic />
+          Talk
+        </Button>
+        <Button variant="ghost" className={navItem(memory)} aria-current={memory ? 'page' : undefined} onClick={() => go(true)}>
+          <NotebookText />
+          Memory
+          {newFactCount > 0 && <Badge variant="destructive" className="ml-auto rounded-[10px] py-px text-[12px] font-normal">{newFactCount} new</Badge>}
+        </Button>
+      </nav>
+      <div className="mt-auto flex items-center gap-2 text-[12px] leading-normal text-muted-foreground">
+        <span className="size-2 rounded-full bg-green" />
+        All local · no audio saved
+      </div>
+    </aside>
+  )
+}
+
+function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) {
+  const [unconfirmedOnly, setUnconfirmedOnly] = useState(false)
+  const unconfirmed = facts.filter((f) => f.sessions < CONFIRM_SESSIONS)
+  const filter = 'h-9 rounded-[18px]! border border-line-strong bg-card px-3.5 text-[13px] font-normal data-[state=on]:bg-ink data-[state=on]:text-paper'
+  return (
+    <main className="flex min-w-0 flex-1 flex-col gap-6 overflow-y-auto px-8 pt-7 pb-10">
+      <header className="flex flex-wrap items-end gap-x-6 gap-y-4">
+        <div className="mr-auto flex flex-col gap-1">
+          <h1 className="text-[26px] font-semibold">What Hanashi remembers</h1>
+          <p className="text-muted-foreground">Every fact the partner uses about you. Edit or delete anything.</p>
+        </div>
+        <div className="flex min-w-[300px] flex-col gap-1.5">
+          <div className="flex justify-between gap-3 text-[12px] text-muted-foreground">
+            <span>Profile size</span>
+            <span>{facts.length} of ~{PROFILE_LIMIT} facts</span>
+          </div>
+          <Progress aria-label="Profile size" value={Math.min(100, (facts.length / PROFILE_LIMIT) * 100)} className="h-1.5 bg-line" />
+        </div>
+      </header>
+      <section className="flex flex-col gap-3">
+        <div className="flex items-center gap-1.5">
+          <h2 className="mr-auto text-[15px] font-semibold">Profile facts</h2>
+          <ToggleGroup
+            type="single"
+            aria-label="Filter facts"
+            className="gap-1.5"
+            value={unconfirmedOnly ? 'unconfirmed' : 'all'}
+            onValueChange={(v) => v && setUnconfirmedOnly(v === 'unconfirmed')} // a click on the active button keeps it on
+          >
+            <ToggleGroupItem value="all" className={filter}>All</ToggleGroupItem>
+            <ToggleGroupItem value="unconfirmed" className={filter}>Unconfirmed · {unconfirmed.length}</ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+        {(unconfirmedOnly ? unconfirmed : facts).map((f) => (
+          <FactCard key={f.id} f={f} isNew={newFactIds.includes(f.id)} />
         ))}
-        {!facts.length && <p className="text-gray-400">No facts yet.</p>}
-      </ul>
-    </div>
+        {!facts.length && <p className="text-muted-foreground">No facts yet.</p>}
+      </section>
+    </main>
   )
 }
 
 function App() {
   const [facts, setFacts] = useState<Fact[]>([])
-  const [notices, setNotices] = useState<Fact[]>([]) // new facts the user has not dismissed yet
+  const [newFactIds, setNewFactIds] = useState<string[]>([])
+  const seenOnOpen = useRef<string[]>([]) // new-fact ids when Memory was opened
   const [memory, setMemory] = useState(false)
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(true)
-  const [mic, setMic] = useState('')
+  const [mic, setMic] = useState<ReactNode>()
   const [held, setHeld] = useState(false) // push-to-talk key is down: the microphone is on
   const busyRef = useRef(true) // the voice callback needs the current value, not the first render's
   const [furigana, setFurigana] = useState(false)
   const asked = useRef(new Set<number>()) // lines already sent for readings
+  const [shown, setShown] = useState(new Set<number>()) // partner lines with the translation open
+  const [partner, setPartner] = useState('') // the voice name is the partner name
 
   // With the switch on, each line with kanji gets its readings once.
   useEffect(() => {
@@ -130,9 +240,10 @@ function App() {
     api.onTranscript(setLines)
     api.onAudio(enqueue)
     api.facts().then(setFacts)
+    api.settings().then((s) => setPartner(s.voice))
     api.onFacts((f, added) => {
       setFacts(f)
-      setNotices((n) => [...n.filter((x) => f.some((y) => y.id === x.id)), ...added])
+      setNewFactIds((n) => newFacts(n, f, added))
     })
     api.start().then(() => ((busyRef.current = false), setBusy(false)))
     // Headphones only: the partner voice must not reach the microphone.
@@ -150,10 +261,14 @@ function App() {
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
         })
       } catch (e) {
-        return setMic(`Microphone is not available (${(e as Error).message}). Typing still works.`)
+        return setMic(<span className="text-red">Microphone is not available ({(e as Error).message}). Typing still works.</span>)
       }
-      if (!pushToTalk) return setMic('🎤 Listening (headphones only)')
-      setMic(`🎤 Hold ${pushToTalk} to talk (headphones only)`)
+      if (!pushToTalk) return setMic('Listening (headphones only)')
+      setMic(
+        <>
+          Hold <kbd className="rounded border border-b-2 border-line-strong bg-card px-[5px] font-[inherit]">{pushToTalk}</kbd> to talk when the text box isn’t active (headphones only).
+        </>,
+      )
       addEventListener('keydown', (e) => e.code === pushToTalk && !e.repeat && (setHeld(true), vad.start()))
       addEventListener('keyup', (e) => e.code === pushToTalk && (setHeld(false), vad.pause()))
     })
@@ -166,74 +281,134 @@ function App() {
     turn(() => api.say(t))
   }
 
-  if (memory) return <Memory facts={facts} close={() => setMemory(false)} />
-  const dismiss = (f: Fact) => setNotices((n) => n.filter((x) => x !== f))
+  const shell = (screen: ReactNode) => (
+    <div className="flex h-screen bg-paper font-sans text-[14px] text-ink">
+      <Sidebar memory={memory} go={go} newFactCount={memory ? 0 : newFactIds.length} />
+      {screen}
+    </div>
+  )
+  // Opening Memory clears the count; the NEW tags stay until the learner leaves Memory.
+  function go(toMemory: boolean) {
+    if (!memory && toMemory) seenOnOpen.current = newFactIds
+    if (memory && !toMemory) setNewFactIds((n) => leaveMemory(n, seenOnOpen.current))
+    setMemory(toMemory)
+  }
+  if (memory) return shell(<Memory facts={facts} newFactIds={newFactIds} />)
 
-  return (
-    <div className="flex h-screen flex-col gap-2 p-4">
-      <div className="flex justify-end gap-4 text-sm text-gray-500">
-        <button className="text-blue-600" onClick={() => setMemory(true)}>
-          Memory
-        </button>
-        <label>
-          <input type="checkbox" checked={furigana} onChange={(e) => setFurigana(e.target.checked)} /> Furigana
-        </label>
-      </div>
-      {notices.map((f) => (
-        <div key={f.id} className="rounded border border-blue-200 bg-blue-50 p-2 text-sm">
-          New fact: <FactText f={f} onEdit={() => dismiss(f)} /> <span className="text-gray-500">「{f.quote}」</span>
-          <button className="ml-2 text-xs text-blue-600" onClick={() => (dismiss(f), api.deleteFact(f.id))}>
-            Undo
-          </button>
-          <button className="ml-2 text-xs text-gray-400" onClick={() => dismiss(f)}>
-            OK
-          </button>
-        </div>
-      ))}
-      <div className="flex-1 space-y-2 overflow-y-auto">
-        {lines.map((l, i) => (
-          <div key={i}>
-            <p className={l.role === 'user' ? 'text-right' : l.role === 'error' ? 'text-red-600' : ''}>
+  return shell(
+    <div className="flex min-w-0 flex-1 flex-col">
+      <header className="flex items-center gap-5 border-b border-line px-8 py-5">
+        <h1 className="mr-auto text-[18px] font-semibold">Talk</h1>
+        <Label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[22px] border border-line bg-card px-3.5 font-normal">
+          <span className="font-jp text-[13px]">ふりがな</span>
+          <Switch checked={furigana} onCheckedChange={setFurigana} className="h-5 w-9 data-[state=unchecked]:bg-switch-off [&_[data-slot=switch-thumb]]:bg-card" />
+        </Label>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
+        <div className="mx-auto flex max-w-[780px] flex-col gap-[18px]">
+        {lines.map((l, i) => {
+          const jp = (
+            <p className={`m-0 font-jp leading-[2] ${l.role === 'user' ? 'text-[19px]' : 'text-[20px]'}`} lang="ja">
               {furigana && l.ruby
                 ? l.ruby.map((p, j) => (p.reading ? <ruby key={j}>{p.text}<rt>{p.reading}</rt></ruby> : p.text))
                 : l.text}
-              {l.role === 'partner' && !l.translation && (
-                <button className="ml-2 text-xs text-blue-600" onClick={() => api.translate(i)}>
-                  Translate
-                </button>
-              )}
             </p>
-            {l.translation && <p className="text-sm text-gray-500">{l.translation}</p>}
-            {l.card && (
-              <div className="ml-auto mt-1 max-w-md rounded border border-dashed bg-gray-50 p-2 text-sm">
-                <p className="text-xs uppercase text-gray-400">Draft · {l.card.tag}</p>
-                {l.card.tag === 'OK' ? (
-                  <p className="text-green-700">✓ {l.text}</p>
-                ) : (
-                  <>
-                    <p className="text-gray-500 line-through">{l.text}</p>
-                    <p className="text-green-700">{l.card.fixed}</p>
-                  </>
-                )}
-                <p className="text-gray-600">{l.card.note}</p>
+          )
+          if (l.role === 'error')
+            return (
+              <Alert key={i} className="w-auto max-w-[84%] self-start rounded-xl border-red-line p-3.5 has-[>svg]:gap-x-2.5 [&>svg]:size-5 [&>svg]:text-red">
+                <CircleAlert />
+                <AlertTitle className="font-semibold">{errorTitle(l.text)}</AlertTitle>
+                <AlertDescription className="text-[13px] leading-normal text-ink-2">{l.text}</AlertDescription>
+              </Alert>
+            )
+          if (l.role === 'partner') {
+            const open = shown.has(i)
+            // Hide keeps the translation; showing it again makes no second model call.
+            const toggle = () => {
+              setShown((s) => new Set(open ? [...s].filter((x) => x !== i) : [...s, i]))
+              if (!open && !l.translation) void api.translate(i)
+            }
+            return (
+              <div key={i} className="flex max-w-[84%] flex-col gap-1.5 self-start">
+                {partner && <div className="pl-1 font-jp text-[12px] font-semibold text-primary">{partner}</div>}
+                <Card className="gap-0 rounded-[6px_18px_18px_18px] border-line px-4 pb-1.5 pt-2.5 shadow-none">
+                  {jp}
+                  {open && l.translation && <p className="m-0 mb-1 text-[14px] text-muted-foreground">{l.translation}</p>}
+                  <Button variant="link" onClick={toggle} className="h-8 self-start px-0 text-[13px] font-normal underline underline-offset-[3px]">
+                    {open ? 'Hide translation' : 'Translate'}
+                  </Button>
+                </Card>
               </div>
-            )}
+            )
+          }
+          return (
+          <div key={i} className="flex max-w-[84%] flex-col items-end gap-2 self-end">
+            <div className="rounded-[18px_6px_18px_18px] bg-primary px-4 py-2.5 text-white [&_rt]:text-primary-rt">{jp}</div>
+            {l.card &&
+              (l.card.tag === 'OK' ? (
+                <Card className="flex-row items-center gap-2.5 border-line px-3.5 py-2 shadow-none">
+                  {draftLabel}
+                  <Check aria-hidden="true" className="size-4 text-green" strokeWidth={2.2} />
+                  <span className="text-[13px] text-ink-2">Natural sentence. No changes.</span>
+                </Card>
+              ) : (
+                <Card className="min-w-[320px] gap-1.5 border-line px-4 py-3 shadow-none">
+                  <div className="flex items-center gap-2">
+                    {draftLabel}
+                    <Badge lang="ja" className="rounded bg-red-soft font-jp text-[12px] font-normal text-red-ink">{l.card.tag}</Badge>
+                  </div>
+                  {(() => {
+                    const c = changedPart(l.text, l.card.fixed)
+                    return (
+                      <>
+                        <div lang="ja" className="font-jp text-[16px] text-muted-foreground">{c.start}<s className="decoration-red">{c.wrong}</s>{c.end}</div>
+                        <div lang="ja" className="font-jp text-[16px]">{c.start}{c.fixed && <span className="border-b-2 border-red font-bold text-red-ink">{c.fixed}</span>}{c.end}</div>
+                      </>
+                    )
+                  })()}
+                  <p className="m-0 text-[13px] leading-normal text-ink-2">{l.card.note}</p>
+                </Card>
+              ))}
           </div>
-        ))}
-        {busy && <p className="text-gray-400">…</p>}
+          )
+        })}
+        {busy && <p className="text-muted-foreground">…</p>}
+        </div>
       </div>
-      {held ? (
-        <p className="animate-pulse text-sm font-bold text-red-600">🔴 Listening… release to send</p>
-      ) : (
-        mic && <p className={mic.startsWith('🎤') ? 'text-sm text-gray-500' : 'text-sm text-red-600'}>{mic}</p>
-      )}
-      <input
-        className="rounded border p-2"
-        value={text}
-        onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
-        onKeyDown={(e) => e.key === 'Enter' && send()}
-        placeholder="日本語で入力..."
-      />
+      <footer className="flex flex-col gap-3 border-t border-line bg-paper-2 px-8 pt-3.5 pb-[18px]">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-muted-foreground">
+          {held && (
+            <span className="flex items-center gap-1.5 font-semibold text-red">
+              <span className="size-2 rounded-full bg-red motion-safe:animate-pulse" />
+              Listening
+            </span>
+          )}
+          <span className="mr-auto">{mic}</span>
+        </div>
+        <Label htmlFor="msg" className="sr-only">
+          Type a message
+        </Label>
+        <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary">
+          <Input
+            id="msg"
+            lang="ja"
+            className="h-auto min-w-0 flex-1 border-0 px-0 font-jp text-[17px] shadow-none focus-visible:ring-0 md:text-[17px]"
+            value={text}
+            onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
+            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && send()} // Enter that picks a kanji (IME) must not send
+            placeholder="日本語で入力… (Enter to send)"
+          />
+          <Button
+            aria-label="Send"
+            disabled={!text.trim()}
+            onClick={send}
+            className="size-11 rounded-full disabled:bg-primary-muted disabled:opacity-100 [&_svg:not([class*='size-'])]:size-[18px]"
+          >
+            <ArrowRight />
+          </Button>
+        </div>
+      </footer>
     </div>
   )
 }
