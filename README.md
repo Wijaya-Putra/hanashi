@@ -1,0 +1,85 @@
+# Hanashi
+
+Hanashi (話し) is a local desktop app for spoken Japanese practice at level N5 to N4. An AI partner talks with you by voice, shows a live transcript, puts a draft correction card under each of your lines, and remembers facts about you between sessions.
+
+Everything runs on your own computer. There is no account and no cloud. The app saves text only, never audio.
+
+The full spec is issue #1. Personal, non-commercial use only.
+
+## Features
+
+- The partner speaks first, leads the talk, and mirrors your register (polite or casual).
+- Voice detection ends your turn when you stop speaking. A push-to-talk key is optional. You can also type.
+- A draft correction card under each of your lines: the fixed sentence, one English note, and a grammar tag. Casual forms are not mistakes.
+- After 8 seconds of silence, the partner asks one easier question.
+- A furigana switch, and a translate button on each partner line.
+- Memory: about 30 facts about you, each with your source quote. A notice shows each new fact with Undo and Edit. The Memory screen lets you read, edit, and delete every fact.
+- A mistake bank. The partner steers the talk to your top 3 error tags.
+- One session file per session, saved after every turn, with a rolling summary every 20 turns.
+
+## Requirements
+
+Built and tested on Windows 11 with an RTX 4060 (8 GB VRAM) and 12 GB RAM. Use headphones: the app has no echo cancellation.
+
+| Part | What | Install |
+|---|---|---|
+| Node.js | Runs the Electron app | [nodejs.org](https://nodejs.org) |
+| Ollama | Runs the language model (`gemma4:e4b`) | [ollama.com](https://ollama.com), then `ollama pull gemma4:e4b` |
+| AivisSpeech | Partner voice (CPU) | [aivis-project.com](https://aivis-project.com). Install the まお or コハク voice from AivisHub. |
+| whisper.cpp | Speech to text | See below |
+
+### whisper.cpp
+
+The app runs whisper.cpp from the benchmark folder (dev setup only).
+
+1. Download `whisper-bin-win-cuda-12.4.0-x64.zip` from the [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases).
+2. Unzip it so that `bench/bin/whispercpp/Release/whisper-server.exe` exists.
+3. Download `ggml-large-v3-turbo-q8_0.bin` from [huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) into `bench/models/`.
+
+## Run
+
+```sh
+npm install
+npm run dev
+```
+
+The app starts Ollama, AivisSpeech, and whisper-server when they are down. It stops them again when you close the window. If a service does not start, the transcript shows an error line. The first reply can take about 15 seconds, because Ollama loads the model first.
+
+If Ollama gives an error, close Chrome and other programs that use the graphics card, then try again.
+
+## Settings
+
+The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. It reads the file once per launch.
+
+```json
+{ "voice": "コハク", "pushToTalk": "" }
+```
+
+- `voice`: the AivisSpeech speaker name, `まお` or `コハク`.
+- `pushToTalk`: a key code such as `"F2"`. Empty means voice detection alone ends a turn.
+
+## Your data
+
+All files are in `%APPDATA%\hanashi`:
+
+- `sessions/`: one JSON file per session (transcript and summary).
+- `profile.json`: the facts the partner remembers about you.
+- `mistakes.json`: the count of each error tag.
+
+Delete a file to reset that part.
+
+## Development
+
+```sh
+npm test          # turn-engine tests with fake local services
+npm run typecheck
+npm run build
+```
+
+- `src/main/`: the Electron main process. `engine.ts` is the turn engine: one seam that tests drive with fake Ollama, whisper.cpp, and AivisSpeech servers.
+- `src/renderer/`: the React window (transcript, cards, Memory screen).
+- `bench/`: the milestone 1 go/no-go benchmark. See [bench/README.md](bench/README.md).
+
+## License notes
+
+The voices まお and コハク use the ACML 1.0 license. See [docs/voice-licenses.md](docs/voice-licenses.md).
