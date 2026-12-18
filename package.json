@@ -7,7 +7,8 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "postinstall": "node -e \"const d='node_modules/@ricky0123/vad-web/dist/',o='node_modules/onnxruntime-web/dist/',t='src/renderer/public/vad/',fs=require('fs');fs.mkdirSync(t,{recursive:true});for(const f of [d+'vad.worklet.bundle.min.js',d+'silero_vad_legacy.onnx',o+'ort-wasm-simd-threaded.wasm',o+'ort-wasm-simd-threaded.mjs'])fs.copyFileSync(f,t+f.split('/').pop())\""
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -23,6 +24,7 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "@ricky0123/vad-web": "^0.0.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   }

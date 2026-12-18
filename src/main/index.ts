@@ -8,7 +8,8 @@ import type { ChildProcess } from 'node:child_process'
 
 app.disableHardwareAcceleration() // saves VRAM for the models
 
-// Setting file: <userData>/settings.json. "voice" is the AivisSpeech speaker name (まお or コハク), read once per launch.
+// Setting file: <userData>/settings.json, read once per launch. "voice" is the AivisSpeech speaker name (まお or コハク).
+// "pushToTalk" is an optional key code (for example "F2"); empty means voice detection alone ends a turn.
 function loadSettings() {
   const file = join(app.getPath('userData'), 'settings.json')
   if (!existsSync(file)) writeFileSync(file, JSON.stringify(DEFAULTS, null, 2))
@@ -18,9 +19,19 @@ function loadSettings() {
 // Services the app starts when they are down. Paths are the per-user install folders.
 const programs = join(process.env.LOCALAPPDATA ?? '', 'Programs')
 const aivisDir = join(programs, 'AivisSpeech', 'AivisSpeech', 'AivisSpeech-Engine')
+// shortcut: whisper.cpp runs from the milestone 1 bench folder (dev only); move it when the app is packaged.
+const whisperDir = join(app.getAppPath(), 'bench', 'bin', 'whispercpp', 'Release')
+const whisperModel = join(app.getAppPath(), 'bench', 'models', 'ggml-large-v3-turbo-q8_0.bin')
 const SERVICES: Service[] = [
   { name: 'Ollama', url: 'http://127.0.0.1:11434', cmd: join(programs, 'Ollama', 'ollama.exe'), args: ['serve'] },
   { name: 'AivisSpeech', url: 'http://127.0.0.1:10101', cmd: join(aivisDir, 'run.exe'), cwd: aivisDir },
+  {
+    name: 'whisper.cpp',
+    url: 'http://127.0.0.1:8080',
+    cmd: join(whisperDir, 'whisper-server.exe'),
+    args: ['-m', whisperModel, '--host', '127.0.0.1', '--port', '8080', '-l', 'ja'],
+    cwd: whisperDir,
+  },
 ]
 const started: ChildProcess[] = []
 
@@ -32,10 +43,12 @@ app.whenReady().then(() => {
     height: 700,
     webPreferences: { preload: join(__dirname, '../preload/index.js') },
   })
+  const settings = loadSettings()
   const engine = new TurnEngine({
     ollamaUrl: 'http://127.0.0.1:11434',
     model: 'gemma4:e4b',
-    voice: { url: 'http://127.0.0.1:10101', name: loadSettings().voice },
+    voice: { url: 'http://127.0.0.1:10101', name: settings.voice },
+    whisperUrl: 'http://127.0.0.1:8080',
     onChange: (t) => win.webContents.send('transcript', t),
     onAudio: (wav) => win.webContents.send('audio', wav),
   })
@@ -48,8 +61,12 @@ app.whenReady().then(() => {
       ),
     ),
   )
-  ipcMain.handle('start', async () => (await ready, engine.start()))
+  // The greeting runs once per launch. A window reload only gets the transcript again.
+  const greeted = ready.then(() => engine.start())
+  ipcMain.handle('start', () => greeted.then(() => win.webContents.send('transcript', engine.transcript)))
   ipcMain.handle('say', (_e, text: string) => engine.say(text))
+  ipcMain.handle('hear', (_e, samples: Float32Array) => engine.hear(samples))
+  ipcMain.handle('settings', () => settings)
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 })
