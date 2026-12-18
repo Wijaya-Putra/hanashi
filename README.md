@@ -78,6 +78,7 @@ npm run build
 
 - `src/main/`: the Electron main process. `engine.ts` is the turn engine: one seam that tests drive with fake Ollama, whisper.cpp, and AivisSpeech servers.
 - `src/renderer/`: the React window (transcript, cards, Memory screen).
+- `src/renderer/components/ui/`: [shadcn/ui](https://ui.shadcn.com) components. Use one of these for each control. Add a new one with `npx shadcn@latest add <name>`. Then check that it imports `cn` from `@/lib/utils`: the tool can install an npm package called `cn` by mistake. The design colors are in `src/renderer/style.css` under the shadcn/ui names (`primary`, `muted-foreground`, `border`).
 - `bench/`: the milestone 1 go/no-go benchmark. See [bench/README.md](bench/README.md).
 
 ## License notes
