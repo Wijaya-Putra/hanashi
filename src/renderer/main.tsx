@@ -3,21 +3,21 @@ import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line } from '../main/engine'
-import type { Fact } from '../main/profile'
+import { CONFIRM_SESSIONS, type Fact } from '../main/fact'
 const api = (window as unknown as {
   hanashi: {
     start(): Promise<void>
     say(t: string): Promise<void>
     hear(samples: Float32Array): Promise<void>
-    listening(): Promise<void>
+    cancelSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
     settings(): Promise<{ pushToTalk: string }>
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
     facts(): Promise<Fact[]>
-    editFact(text: string, to: string): Promise<void>
-    deleteFact(text: string): Promise<void>
+    editFact(id: string, to: string): Promise<void>
+    deleteFact(id: string): Promise<void>
     onFacts(cb: (facts: Fact[], added: Fact[]) => void): void
   }
 }).hanashi
@@ -58,7 +58,7 @@ function FactText({ f, onEdit }: { f: Fact; onEdit?: () => void }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape') setDraft(undefined)
         if (e.key !== 'Enter') return
-        if (draft.trim() && draft !== f.text) (void api.editFact(f.text, draft), onEdit?.())
+        if (draft.trim() && draft !== f.text) (void api.editFact(f.id, draft), onEdit?.())
         setDraft(undefined)
       }}
     />
@@ -74,12 +74,12 @@ function Memory({ facts, close }: { facts: Fact[]; close: () => void }) {
       <h1 className="font-bold">Memory ({facts.length} facts)</h1>
       <ul className="flex-1 space-y-2 overflow-y-auto">
         {facts.map((f) => (
-          <li key={f.text} className="rounded border p-2">
+          <li key={f.id} className="rounded border p-2">
             <p>
-              <FactText f={f} /> {f.sessions < 3 && /* CONFIRM_SESSIONS; profile.ts uses node:fs */ <span className="text-xs text-gray-400">unconfirmed</span>}
+              <FactText f={f} /> {f.sessions < CONFIRM_SESSIONS && <span className="text-xs text-gray-400">unconfirmed</span>}
             </p>
             <p className="text-sm text-gray-500">「{f.quote}」</p>
-            <button className="text-xs text-red-600" onClick={() => api.deleteFact(f.text)}>
+            <button className="text-xs text-red-600" onClick={() => api.deleteFact(f.id)}>
               Delete
             </button>
           </li>
@@ -132,7 +132,7 @@ function App() {
     api.facts().then(setFacts)
     api.onFacts((f, added) => {
       setFacts(f)
-      setNotices((n) => [...n.filter((x) => f.some((y) => y.text === x.text)), ...added])
+      setNotices((n) => [...n.filter((x) => f.some((y) => y.id === x.id)), ...added])
     })
     api.start().then(() => ((busyRef.current = false), setBusy(false)))
     // Headphones only: the partner voice must not reach the microphone.
@@ -146,7 +146,7 @@ function App() {
           startOnLoad: !pushToTalk,
           submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
           ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
-          onSpeechStart: () => void api.listening(), // a long answer must not get an easier question in the middle
+          onSpeechStart: () => void api.cancelSilence(), // a long answer must not get an easier question in the middle
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
         })
       } catch (e) {
@@ -180,9 +180,9 @@ function App() {
         </label>
       </div>
       {notices.map((f) => (
-        <div key={f.text} className="rounded border border-blue-200 bg-blue-50 p-2 text-sm">
+        <div key={f.id} className="rounded border border-blue-200 bg-blue-50 p-2 text-sm">
           New fact: <FactText f={f} onEdit={() => dismiss(f)} /> <span className="text-gray-500">「{f.quote}」</span>
-          <button className="ml-2 text-xs text-blue-600" onClick={() => (dismiss(f), api.deleteFact(f.text))}>
+          <button className="ml-2 text-xs text-blue-600" onClick={() => (dismiss(f), api.deleteFact(f.id))}>
             Undo
           </button>
           <button className="ml-2 text-xs text-gray-400" onClick={() => dismiss(f)}>
