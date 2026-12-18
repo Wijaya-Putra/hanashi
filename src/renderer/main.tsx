@@ -7,11 +7,22 @@ import { CONFIRM_SESSIONS, type Fact } from '../main/fact'
 import { leaveMemory, newFacts } from './newFacts'
 import { changedPart } from './changedPart'
 import { errorTitle } from './errorTitle'
+import { ArrowRight, Check, CircleAlert, Mic, NotebookText, Pencil, Trash2 } from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Progress } from '@/components/ui/progress'
+import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 const PROFILE_LIMIT = 30 // mirrors PROFILE_LIMIT in src/main/engine.ts
 
 const draftLabel = (
-  <span className="rounded border border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted-foreground">DRAFT</span>
+  <Badge variant="outline" className="rounded border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted-foreground">DRAFT</Badge>
 )
 const api = (window as unknown as {
   hanashi: {
@@ -44,111 +55,81 @@ function enqueue(wav: Uint8Array) {
   )
 }
 
-const icon = (d: string) => (
-  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={d} />
-  </svg>
-)
-
-// Edit opens a modal <dialog>: showModal() keeps focus inside and closes on Escape. (Electron has no window.prompt.)
+// The shadcn/ui Dialog keeps focus inside and closes on Escape. (Electron has no window.prompt.)
 function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
-  const dialog = useRef<HTMLDialogElement>(null)
+  const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const canSave = draft.trim() !== '' && draft.trim() !== f.text // an empty or unchanged text saves nothing
   const left = CONFIRM_SESSIONS - f.sessions
-  const iconButton = 'flex size-10 items-center justify-center rounded-lg hover:bg-paper'
-  const pill = 'inline-flex min-h-11 items-center justify-center rounded-[22px] text-sm'
-  const close = () => dialog.current?.close()
+  const pill = 'min-h-11 rounded-[22px] px-5'
   return (
-    <article className="flex items-start gap-3.5 rounded-xl border border-line bg-card px-4 py-3.5">
+    <Card className="flex-row items-start gap-3.5 border-line px-4 py-3.5 shadow-none">
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2">
-          {isNew && <span className="rounded-[10px] bg-red px-2 py-0.5 text-[11px] font-semibold tracking-[0.06em] text-white">NEW</span>}
+          {isNew && <Badge variant="destructive" className="rounded-[10px] text-[11px] font-semibold tracking-[0.06em]">NEW</Badge>}
           <span className="text-[15px] font-medium">{f.text}</span>
           {left > 0 && (
-            <span className="rounded px-[7px] py-0.5 text-[11px] font-semibold text-red-ink bg-red-soft">
+            <Badge className="rounded bg-red-soft px-[7px] text-[11px] font-semibold text-red-ink">
               Unconfirmed · {left} {left === 1 ? 'session' : 'sessions'} left
-            </span>
+            </Badge>
           )}
         </div>
         <div lang="ja" className="font-jp text-[13px] text-muted-foreground">「{f.quote}」</div>
       </div>
       <div className="flex gap-0.5">
-        <button type="button" aria-label="Edit fact" className={`${iconButton} text-ink-2`} onClick={() => {
-            setDraft(f.text)
-            dialog.current?.showModal()
-          }}
-        >
-          {icon('M4 20h4L19 9l-4-4L4 16z')}
-        </button>
-        <button type="button" aria-label="Delete fact" className={`${iconButton} text-red-ink`} onClick={() => api.deleteFact(f.id)}>
-          {icon('M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13')}
-        </button>
+        <Button variant="ghost" size="icon-lg" aria-label="Edit fact" className="text-ink-2" onClick={() => (setDraft(f.text), setEditing(true))}>
+          <Pencil />
+        </Button>
+        <Button variant="ghost" size="icon-lg" aria-label="Delete fact" className="text-red-ink" onClick={() => api.deleteFact(f.id)}>
+          <Trash2 />
+        </Button>
       </div>
-      <dialog
-        ref={dialog}
-        aria-labelledby={`edit-${f.id}`}
-        className="m-auto w-full max-w-[520px] rounded-[18px] bg-card px-7 py-[26px] text-ink shadow-[0_20px_60px_rgba(28,27,25,0.25)] backdrop:bg-[rgba(28,27,25,0.45)]"
-      >
-        <form
-          className="flex flex-col gap-[18px]"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (!canSave) return // Enter in the text box submits too
-            void api.editFact(f.id, draft)
-            close()
-          }}
-        >
-          <div className="flex items-start gap-3">
-            <h2 id={`edit-${f.id}`} className="mr-auto text-xl font-semibold">Edit fact</h2>
-            <button type="button" aria-label="Close" className="-mt-2 -mr-2.5 flex size-10 items-center justify-center text-muted-foreground" onClick={close}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 6l12 12M18 6L6 18" />
-              </svg>
-            </button>
-          </div>
-          <div className="flex flex-col gap-2">
-            <label htmlFor={`fact-${f.id}`} className="text-[13px] font-semibold">Fact</label>
-            <input
-              id={`fact-${f.id}`}
-              className="min-h-[46px] rounded-[10px] border-2 border-primary px-3.5 text-[15px]"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-            />
-            <span className="text-xs text-muted-foreground">One short line in English. The partner reads this before every talk.</span>
-          </div>
-          <div className="flex flex-col gap-1.5 rounded-xl bg-paper px-3.5 py-3">
-            <span className="text-xs text-muted-foreground">Where it came from</span>
-            <span lang="ja" className="font-jp text-base">「{f.quote}」</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 border-t border-line-soft pt-1.5">
-            <button
-              type="button"
-              className={`${pill} mr-auto px-3 text-red-ink`}
-              onClick={() => {
-                void api.deleteFact(f.id)
-                close()
-              }}
-            >
-              Delete fact
-            </button>
-            <button type="button" className={`${pill} border border-line-strong px-5`} onClick={close}>
-              Cancel
-            </button>
-            <button type="submit" disabled={!canSave} className={`${pill} bg-ink px-5 font-semibold text-paper disabled:opacity-40`}>
-              Save
-            </button>
-          </div>
-        </form>
-      </dialog>
-    </article>
+      <Dialog open={editing} onOpenChange={setEditing}>
+        <DialogContent className="max-w-[520px] gap-[18px] rounded-[18px] border-0 bg-card px-7 py-[26px] sm:max-w-[520px]">
+          <form
+            className="flex flex-col gap-[18px]"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!canSave) return // Enter in the text box submits too
+              void api.editFact(f.id, draft)
+              setEditing(false)
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle className="text-xl">Edit fact</DialogTitle>
+              <DialogDescription className="sr-only">Change the fact text. The source quote stays the same.</DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor={`fact-${f.id}`} className="text-[13px] font-semibold">Fact</Label>
+              <Input id={`fact-${f.id}`} className="h-[46px] rounded-[10px] px-3.5 text-[15px] md:text-[15px]" value={draft} onChange={(e) => setDraft(e.target.value)} />
+              <span className="text-xs text-muted-foreground">One short line in English. The partner reads this before every talk.</span>
+            </div>
+            <div className="flex flex-col gap-1.5 rounded-xl bg-paper px-3.5 py-3">
+              <span className="text-xs text-muted-foreground">Where it came from</span>
+              <span lang="ja" className="font-jp text-base">「{f.quote}」</span>
+            </div>
+            <DialogFooter className="items-center border-t border-line-soft pt-1.5 sm:justify-start">
+              <Button type="button" variant="ghost" className={`${pill} mr-auto px-3 text-red-ink`} onClick={() => (void api.deleteFact(f.id), setEditing(false))}>
+                Delete fact
+              </Button>
+              <Button type="button" variant="outline" className={`${pill} border-line-strong bg-card shadow-none`} onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={!canSave} className={`${pill} bg-ink font-semibold text-paper hover:bg-ink/90 disabled:opacity-40`}>
+                Save
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </Card>
   )
 }
 
 // Buttons, not links: the app has no routing.
 function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: boolean) => void; newFactCount: number }) {
-  const link = (active: boolean) =>
-    `flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2.5 text-left hover:text-red ${active ? 'bg-nav-active font-semibold' : ''}`
+  const navItem = (active: boolean) =>
+    `h-auto min-h-11 justify-start gap-2.5 rounded-lg px-3 py-2.5 text-[14px] hover:bg-transparent hover:text-red [&_svg:not([class*='size-'])]:size-[18px] ${active ? 'bg-nav-active font-semibold hover:bg-nav-active' : 'font-normal'}`
   return (
     <aside className="flex w-[232px] flex-none flex-col gap-7 border-r border-line px-[22px] py-7">
       <div className="flex items-center gap-2.5 font-mincho text-[20px] font-semibold">
@@ -156,21 +137,15 @@ function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: b
         <div className="tracking-[0.02em]">Hanashi</div>
       </div>
       <nav aria-label="Main" className="flex flex-col gap-1">
-        <button className={link(!memory)} aria-current={!memory ? 'page' : undefined} onClick={() => go(false)}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z" />
-            <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-          </svg>
+        <Button variant="ghost" className={navItem(!memory)} aria-current={!memory ? 'page' : undefined} onClick={() => go(false)}>
+          <Mic />
           Talk
-        </button>
-        <button className={link(memory)} aria-current={memory ? 'page' : undefined} onClick={() => go(true)}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <path d="M4 5h16v14H4z" />
-            <path d="M8 9h8M8 13h5" />
-          </svg>
+        </Button>
+        <Button variant="ghost" className={navItem(memory)} aria-current={memory ? 'page' : undefined} onClick={() => go(true)}>
+          <NotebookText />
           Memory
-          {newFactCount > 0 && <span className="ml-auto rounded-[10px] bg-red px-2 py-px text-[12px] font-normal text-white">{newFactCount} new</span>}
-        </button>
+          {newFactCount > 0 && <Badge variant="destructive" className="ml-auto rounded-[10px] py-px text-[12px] font-normal">{newFactCount} new</Badge>}
+        </Button>
       </nav>
       <div className="mt-auto flex items-center gap-2 text-[12px] leading-normal text-muted-foreground">
         <span className="size-2 rounded-full bg-green" />
@@ -183,8 +158,7 @@ function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: b
 function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) {
   const [unconfirmedOnly, setUnconfirmedOnly] = useState(false)
   const unconfirmed = facts.filter((f) => f.sessions < CONFIRM_SESSIONS)
-  const filter = (pressed: boolean) =>
-    `min-h-9 rounded-[18px] border border-line-strong px-3.5 text-[13px] ${pressed ? 'bg-ink text-paper' : 'bg-card text-ink'}`
+  const filter = 'h-9 rounded-[18px]! border border-line-strong bg-card px-3.5 text-[13px] font-normal data-[state=on]:bg-ink data-[state=on]:text-paper'
   return (
     <main className="flex min-w-0 flex-1 flex-col gap-6 overflow-y-auto px-8 pt-7 pb-10">
       <header className="flex flex-wrap items-end gap-x-6 gap-y-4">
@@ -197,20 +171,22 @@ function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) 
             <span>Profile size</span>
             <span>{facts.length} of ~{PROFILE_LIMIT} facts</span>
           </div>
-          <div className="h-1.5 rounded-[3px] bg-line">
-            <div className="h-1.5 rounded-[3px] bg-primary" style={{ width: `${Math.min(100, (facts.length / PROFILE_LIMIT) * 100)}%` }} />
-          </div>
+          <Progress aria-label="Profile size" value={Math.min(100, (facts.length / PROFILE_LIMIT) * 100)} className="h-1.5 bg-line" />
         </div>
       </header>
       <section className="flex flex-col gap-3">
         <div className="flex items-center gap-1.5">
           <h2 className="mr-auto text-[15px] font-semibold">Profile facts</h2>
-          <button type="button" aria-pressed={!unconfirmedOnly} className={filter(!unconfirmedOnly)} onClick={() => setUnconfirmedOnly(false)}>
-            All
-          </button>
-          <button type="button" aria-pressed={unconfirmedOnly} className={filter(unconfirmedOnly)} onClick={() => setUnconfirmedOnly(true)}>
-            Unconfirmed · {unconfirmed.length}
-          </button>
+          <ToggleGroup
+            type="single"
+            aria-label="Filter facts"
+            className="gap-1.5"
+            value={unconfirmedOnly ? 'unconfirmed' : 'all'}
+            onValueChange={(v) => v && setUnconfirmedOnly(v === 'unconfirmed')} // a click on the active button keeps it on
+          >
+            <ToggleGroupItem value="all" className={filter}>All</ToggleGroupItem>
+            <ToggleGroupItem value="unconfirmed" className={filter}>Unconfirmed · {unconfirmed.length}</ToggleGroupItem>
+          </ToggleGroup>
         </div>
         {(unconfirmedOnly ? unconfirmed : facts).map((f) => (
           <FactCard key={f.id} f={f} isNew={newFactIds.includes(f.id)} />
@@ -323,17 +299,10 @@ function App() {
     <div className="flex min-w-0 flex-1 flex-col">
       <header className="flex items-center gap-5 border-b border-line px-8 py-5">
         <h1 className="mr-auto text-[18px] font-semibold">Talk</h1>
-        <button
-          type="button"
-          aria-pressed={furigana}
-          onClick={() => setFurigana(!furigana)}
-          className="flex min-h-11 items-center gap-2.5 rounded-[22px] border border-line bg-card px-3.5"
-        >
+        <Label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[22px] border border-line bg-card px-3.5 font-normal">
           <span className="font-jp text-[13px]">ふりがな</span>
-          <span className={`relative h-5 w-9 rounded-[10px] ${furigana ? 'bg-primary' : 'bg-switch-off'}`}>
-            <span className={`absolute top-0.5 size-4 rounded-full bg-card ${furigana ? 'left-[18px]' : 'left-0.5'}`} />
-          </span>
-        </button>
+          <Switch checked={furigana} onCheckedChange={setFurigana} className="h-5 w-9 data-[state=unchecked]:bg-switch-off [&_[data-slot=switch-thumb]]:bg-card" />
+        </Label>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
         <div className="mx-auto flex max-w-[780px] flex-col gap-[18px]">
@@ -347,16 +316,11 @@ function App() {
           )
           if (l.role === 'error')
             return (
-              <div key={i} role="alert" className="flex max-w-[84%] gap-2.5 self-start rounded-xl border border-red-line bg-card p-3.5">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" className="mt-px flex-none text-red">
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M12 7v6M12 16.5v.5" />
-                </svg>
-                <div>
-                  <div className="font-semibold">{errorTitle(l.text)}</div>
-                  <div className="mt-0.5 text-[13px] leading-normal text-ink-2">{l.text}</div>
-                </div>
-              </div>
+              <Alert key={i} className="w-auto max-w-[84%] self-start rounded-xl border-red-line p-3.5 has-[>svg]:gap-x-2.5 [&>svg]:size-5 [&>svg]:text-red">
+                <CircleAlert />
+                <AlertTitle className="font-semibold">{errorTitle(l.text)}</AlertTitle>
+                <AlertDescription className="text-[13px] leading-normal text-ink-2">{l.text}</AlertDescription>
+              </Alert>
             )
           if (l.role === 'partner') {
             const open = shown.has(i)
@@ -368,13 +332,13 @@ function App() {
             return (
               <div key={i} className="flex max-w-[84%] flex-col gap-1.5 self-start">
                 {partner && <div className="pl-1 font-jp text-[12px] font-semibold text-primary">{partner}</div>}
-                <div className="rounded-[6px_18px_18px_18px] border border-line bg-card px-4 pb-1.5 pt-2.5">
+                <Card className="gap-0 rounded-[6px_18px_18px_18px] border-line px-4 pb-1.5 pt-2.5 shadow-none">
                   {jp}
                   {open && l.translation && <p className="m-0 mb-1 text-[14px] text-muted-foreground">{l.translation}</p>}
-                  <button type="button" onClick={toggle} className="min-h-8 text-[13px] text-primary underline underline-offset-[3px]">
+                  <Button variant="link" onClick={toggle} className="h-8 self-start px-0 text-[13px] font-normal underline underline-offset-[3px]">
                     {open ? 'Hide translation' : 'Translate'}
-                  </button>
-                </div>
+                  </Button>
+                </Card>
               </div>
             )
           }
@@ -383,16 +347,16 @@ function App() {
             <div className="rounded-[18px_6px_18px_18px] bg-primary px-4 py-2.5 text-white [&_rt]:text-primary-rt">{jp}</div>
             {l.card &&
               (l.card.tag === 'OK' ? (
-                <div className="flex items-center gap-2.5 rounded-xl border border-line bg-card px-3.5 py-2">
+                <Card className="flex-row items-center gap-2.5 border-line px-3.5 py-2 shadow-none">
                   {draftLabel}
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="text-green"><path d="M5 12l5 5L20 7" /></svg>
+                  <Check aria-hidden="true" className="size-4 text-green" strokeWidth={2.2} />
                   <span className="text-[13px] text-ink-2">Natural sentence. No changes.</span>
-                </div>
+                </Card>
               ) : (
-                <div className="flex min-w-[320px] flex-col gap-1.5 rounded-xl border border-line bg-card px-4 py-3">
+                <Card className="min-w-[320px] gap-1.5 border-line px-4 py-3 shadow-none">
                   <div className="flex items-center gap-2">
                     {draftLabel}
-                    <span lang="ja" className="rounded bg-red-soft px-2 py-0.5 font-jp text-[12px] text-red-ink">{l.card.tag}</span>
+                    <Badge lang="ja" className="rounded bg-red-soft font-jp text-[12px] font-normal text-red-ink">{l.card.tag}</Badge>
                   </div>
                   {(() => {
                     const c = changedPart(l.text, l.card.fixed)
@@ -404,7 +368,7 @@ function App() {
                     )
                   })()}
                   <p className="m-0 text-[13px] leading-normal text-ink-2">{l.card.note}</p>
-                </div>
+                </Card>
               ))}
           </div>
           )
@@ -422,30 +386,27 @@ function App() {
           )}
           <span className="mr-auto">{mic}</span>
         </div>
-        <label htmlFor="msg" className="sr-only">
+        <Label htmlFor="msg" className="sr-only">
           Type a message
-        </label>
+        </Label>
         <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary">
-          <input
+          <Input
             id="msg"
             lang="ja"
-            className="min-w-0 flex-1 bg-transparent font-jp text-[17px] outline-none"
+            className="h-auto min-w-0 flex-1 border-0 px-0 font-jp text-[17px] shadow-none focus-visible:ring-0 md:text-[17px]"
             value={text}
             onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
             onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && send()} // Enter that picks a kanji (IME) must not send
             placeholder="日本語で入力… (Enter to send)"
           />
-          <button
-            type="button"
+          <Button
             aria-label="Send"
             disabled={!text.trim()}
             onClick={send}
-            className="flex size-11 flex-none items-center justify-center rounded-full bg-primary text-white disabled:bg-primary-muted"
+            className="size-11 rounded-full disabled:bg-primary-muted disabled:opacity-100 [&_svg:not([class*='size-'])]:size-[18px]"
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M5 12h14M13 6l6 6-6 6" />
-            </svg>
-          </button>
+            <ArrowRight />
+          </Button>
         </div>
       </footer>
     </div>
