@@ -272,3 +272,32 @@ test("no audio file is written", async () => {
   whisper.close();
   expect(files()).toEqual(before);
 });
+
+test("silence after a partner line brings an easier question, again and again: the talk never ends by itself", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！しゅみは何ですか？", "スポーツは好き？", "今日は何を食べた？"]),
+    model: "x",
+    silenceMs: 50,
+  });
+  await e.start();
+  expect(e.transcript).toHaveLength(1);
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(3));
+  expect(e.transcript.map((l) => [l.role, l.text])).toEqual([
+    ["partner", "こんにちは！しゅみは何ですか？"],
+    ["partner", "スポーツは好き？"],
+    ["partner", "今日は何を食べた？"],
+  ]);
+  e.listening();
+});
+
+test("speech that starts before the silence limit stops the easier question", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "never"]),
+    model: "x",
+    silenceMs: 50,
+  });
+  await e.start();
+  e.listening();
+  await new Promise((r) => setTimeout(r, 150));
+  expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！"]);
+});

@@ -8,6 +8,7 @@ const api = (window as unknown as {
     start(): Promise<void>
     say(t: string): Promise<void>
     hear(samples: Float32Array): Promise<void>
+    listening(): Promise<void>
     settings(): Promise<{ pushToTalk: string }>
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
@@ -63,6 +64,7 @@ function App() {
           startOnLoad: !pushToTalk,
           submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
           ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
+          onSpeechStart: () => void api.listening(), // a long answer must not get an easier question in the middle
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
         })
       } catch (e) {
