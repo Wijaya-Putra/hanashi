@@ -9,6 +9,8 @@ const api = (window as unknown as {
     say(t: string): Promise<void>
     hear(samples: Float32Array): Promise<void>
     listening(): Promise<void>
+    translate(i: number): Promise<void>
+    furigana(i: number): Promise<void>
     settings(): Promise<{ pushToTalk: string }>
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
@@ -35,6 +37,18 @@ function App() {
   const [mic, setMic] = useState('')
   const [held, setHeld] = useState(false) // push-to-talk key is down: the microphone is on
   const busyRef = useRef(true) // the voice callback needs the current value, not the first render's
+  const [furigana, setFurigana] = useState(false)
+  const asked = useRef(new Set<number>()) // lines already sent for readings
+
+  // With the switch on, each line with kanji gets its readings once.
+  useEffect(() => {
+    if (!furigana) return
+    lines.forEach((l, i) => {
+      if (l.role === 'error' || l.ruby || asked.current.has(i)) return
+      asked.current.add(i)
+      void api.furigana(i)
+    })
+  }, [furigana, lines])
 
   // One turn at a time: speech or typing during a reply is ignored.
   async function turn(run: () => Promise<void>) {
@@ -86,10 +100,23 @@ function App() {
 
   return (
     <div className="flex h-screen flex-col gap-2 p-4">
+      <label className="self-end text-sm text-gray-500">
+        <input type="checkbox" checked={furigana} onChange={(e) => setFurigana(e.target.checked)} /> Furigana
+      </label>
       <div className="flex-1 space-y-2 overflow-y-auto">
         {lines.map((l, i) => (
           <div key={i}>
-            <p className={l.role === 'user' ? 'text-right' : l.role === 'error' ? 'text-red-600' : ''}>{l.text}</p>
+            <p className={l.role === 'user' ? 'text-right' : l.role === 'error' ? 'text-red-600' : ''}>
+              {furigana && l.ruby
+                ? l.ruby.map((p, j) => (p.reading ? <ruby key={j}>{p.text}<rt>{p.reading}</rt></ruby> : p.text))
+                : l.text}
+              {l.role === 'partner' && !l.translation && (
+                <button className="ml-2 text-xs text-blue-600" onClick={() => api.translate(i)}>
+                  Translate
+                </button>
+              )}
+            </p>
+            {l.translation && <p className="text-sm text-gray-500">{l.translation}</p>}
             {l.card && (
               <div className="ml-auto mt-1 max-w-md rounded border border-dashed bg-gray-50 p-2 text-sm">
                 <p className="text-xs uppercase text-gray-400">Draft · {l.card.tag}</p>
