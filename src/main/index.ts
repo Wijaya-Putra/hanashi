@@ -51,6 +51,7 @@ app.whenReady().then(() => {
     whisperUrl: 'http://127.0.0.1:8080',
     onChange: (t) => win.webContents.send('transcript', t),
     onAudio: (wav) => win.webContents.send('audio', wav),
+    sessionDir: join(app.getPath('userData'), 'sessions'),
   })
   // The window opens at once. The first turn waits until the services answer.
   const ready = Promise.all(
