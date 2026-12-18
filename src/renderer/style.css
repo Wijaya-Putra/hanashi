@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import 'tw-animate-css';
 /* Only the weights main.tsx uses. Inter: English text only, so the Latin subset. */
 @import '@fontsource/inter/latin-400.css';
 @import '@fontsource/inter/latin-500.css';
@@ -7,6 +8,29 @@
 @import '@fontsource/zen-kaku-gothic-new/700.css'; /* font-bold, and font-semibold falls to 700 */
 @import '@fontsource/shippori-mincho/600.css';
 
+/* shadcn/ui color names, set to the design colors. */
+@theme {
+  --color-background: #F6F4EF;
+  --color-foreground: #1C1B19;
+  --color-card: #FFFFFF;
+  --color-card-foreground: #1C1B19;
+  --color-popover: #FFFFFF;
+  --color-popover-foreground: #1C1B19;
+  --color-primary: #2F4A6B;
+  --color-primary-foreground: #FFFFFF;
+  --color-secondary: #EBE6DC;
+  --color-secondary-foreground: #1C1B19;
+  --color-muted: #EFEBE3;
+  --color-muted-foreground: #6B675F;
+  --color-accent: #EBE6DC;
+  --color-accent-foreground: #1C1B19;
+  --color-destructive: #B5392A;
+  --color-border: #E4DFD5;
+  --color-input: #D6D0C4;
+  --color-ring: #2F4A6B;
+}
+
+/* Extra design colors with no shadcn/ui name. */
 @theme {
   --color-paper: #F6F4EF;
   --color-paper-2: #FBFAF7;
@@ -16,13 +40,10 @@
   --color-line-strong: #D6D0C4;
   --color-switch-off: #C9C2B5;
   --color-dashed: #A8A194;
-  --color-accent-muted: #A8B3C2;
-  --color-card: #FFFFFF;
+  --color-primary-muted: #A8B3C2;
   --color-ink: #1C1B19;
   --color-ink-2: #45423C;
-  --color-muted: #6B675F;
-  --color-accent: #2F4A6B;
-  --color-accent-rt: #C9D3E0;
+  --color-primary-rt: #C9D3E0;
   --color-red: #B5392A;
   --color-red-ink: #8E2B1F;
   --color-red-soft: #F7E3DF;
@@ -35,5 +56,7 @@
 }
 
 @layer base {
-  rt { font-size: 0.48em; color: var(--color-muted); letter-spacing: 0.02em; }
+  * { @apply border-border outline-ring/50; }
+  body { @apply bg-background text-foreground; }
+  rt { font-size: 0.48em; color: var(--color-muted-foreground); letter-spacing: 0.02em; }
 }

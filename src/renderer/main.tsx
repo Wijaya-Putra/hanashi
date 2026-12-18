@@ -11,7 +11,7 @@ import { errorTitle } from './errorTitle'
 const PROFILE_LIMIT = 30 // mirrors PROFILE_LIMIT in src/main/engine.ts
 
 const draftLabel = (
-  <span className="rounded border border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted">DRAFT</span>
+  <span className="rounded border border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted-foreground">DRAFT</span>
 )
 const api = (window as unknown as {
   hanashi: {
@@ -71,7 +71,7 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
             </span>
           )}
         </div>
-        <div lang="ja" className="font-jp text-[13px] text-muted">「{f.quote}」</div>
+        <div lang="ja" className="font-jp text-[13px] text-muted-foreground">「{f.quote}」</div>
       </div>
       <div className="flex gap-0.5">
         <button type="button" aria-label="Edit fact" className={`${iconButton} text-ink-2`} onClick={() => {
@@ -101,7 +101,7 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
         >
           <div className="flex items-start gap-3">
             <h2 id={`edit-${f.id}`} className="mr-auto text-xl font-semibold">Edit fact</h2>
-            <button type="button" aria-label="Close" className="-mt-2 -mr-2.5 flex size-10 items-center justify-center text-muted" onClick={close}>
+            <button type="button" aria-label="Close" className="-mt-2 -mr-2.5 flex size-10 items-center justify-center text-muted-foreground" onClick={close}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
@@ -111,14 +111,14 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
             <label htmlFor={`fact-${f.id}`} className="text-[13px] font-semibold">Fact</label>
             <input
               id={`fact-${f.id}`}
-              className="min-h-[46px] rounded-[10px] border-2 border-accent px-3.5 text-[15px]"
+              className="min-h-[46px] rounded-[10px] border-2 border-primary px-3.5 text-[15px]"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
-            <span className="text-xs text-muted">One short line in English. The partner reads this before every talk.</span>
+            <span className="text-xs text-muted-foreground">One short line in English. The partner reads this before every talk.</span>
           </div>
           <div className="flex flex-col gap-1.5 rounded-xl bg-paper px-3.5 py-3">
-            <span className="text-xs text-muted">Where it came from</span>
+            <span className="text-xs text-muted-foreground">Where it came from</span>
             <span lang="ja" className="font-jp text-base">「{f.quote}」</span>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 border-t border-line-soft pt-1.5">
@@ -172,7 +172,7 @@ function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: b
           {newFactCount > 0 && <span className="ml-auto rounded-[10px] bg-red px-2 py-px text-[12px] font-normal text-white">{newFactCount} new</span>}
         </button>
       </nav>
-      <div className="mt-auto flex items-center gap-2 text-[12px] leading-normal text-muted">
+      <div className="mt-auto flex items-center gap-2 text-[12px] leading-normal text-muted-foreground">
         <span className="size-2 rounded-full bg-green" />
         All local · no audio saved
       </div>
@@ -190,15 +190,15 @@ function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) 
       <header className="flex flex-wrap items-end gap-x-6 gap-y-4">
         <div className="mr-auto flex flex-col gap-1">
           <h1 className="text-[26px] font-semibold">What Hanashi remembers</h1>
-          <p className="text-muted">Every fact the partner uses about you. Edit or delete anything.</p>
+          <p className="text-muted-foreground">Every fact the partner uses about you. Edit or delete anything.</p>
         </div>
         <div className="flex min-w-[300px] flex-col gap-1.5">
-          <div className="flex justify-between gap-3 text-[12px] text-muted">
+          <div className="flex justify-between gap-3 text-[12px] text-muted-foreground">
             <span>Profile size</span>
             <span>{facts.length} of ~{PROFILE_LIMIT} facts</span>
           </div>
           <div className="h-1.5 rounded-[3px] bg-line">
-            <div className="h-1.5 rounded-[3px] bg-accent" style={{ width: `${Math.min(100, (facts.length / PROFILE_LIMIT) * 100)}%` }} />
+            <div className="h-1.5 rounded-[3px] bg-primary" style={{ width: `${Math.min(100, (facts.length / PROFILE_LIMIT) * 100)}%` }} />
           </div>
         </div>
       </header>
@@ -215,7 +215,7 @@ function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) 
         {(unconfirmedOnly ? unconfirmed : facts).map((f) => (
           <FactCard key={f.id} f={f} isNew={newFactIds.includes(f.id)} />
         ))}
-        {!facts.length && <p className="text-muted">No facts yet.</p>}
+        {!facts.length && <p className="text-muted-foreground">No facts yet.</p>}
       </section>
     </main>
   )
@@ -330,7 +330,7 @@ function App() {
           className="flex min-h-11 items-center gap-2.5 rounded-[22px] border border-line bg-card px-3.5"
         >
           <span className="font-jp text-[13px]">ふりがな</span>
-          <span className={`relative h-5 w-9 rounded-[10px] ${furigana ? 'bg-accent' : 'bg-switch-off'}`}>
+          <span className={`relative h-5 w-9 rounded-[10px] ${furigana ? 'bg-primary' : 'bg-switch-off'}`}>
             <span className={`absolute top-0.5 size-4 rounded-full bg-card ${furigana ? 'left-[18px]' : 'left-0.5'}`} />
           </span>
         </button>
@@ -367,11 +367,11 @@ function App() {
             }
             return (
               <div key={i} className="flex max-w-[84%] flex-col gap-1.5 self-start">
-                {partner && <div className="pl-1 font-jp text-[12px] font-semibold text-accent">{partner}</div>}
+                {partner && <div className="pl-1 font-jp text-[12px] font-semibold text-primary">{partner}</div>}
                 <div className="rounded-[6px_18px_18px_18px] border border-line bg-card px-4 pb-1.5 pt-2.5">
                   {jp}
-                  {open && l.translation && <p className="m-0 mb-1 text-[14px] text-muted">{l.translation}</p>}
-                  <button type="button" onClick={toggle} className="min-h-8 text-[13px] text-accent underline underline-offset-[3px]">
+                  {open && l.translation && <p className="m-0 mb-1 text-[14px] text-muted-foreground">{l.translation}</p>}
+                  <button type="button" onClick={toggle} className="min-h-8 text-[13px] text-primary underline underline-offset-[3px]">
                     {open ? 'Hide translation' : 'Translate'}
                   </button>
                 </div>
@@ -380,7 +380,7 @@ function App() {
           }
           return (
           <div key={i} className="flex max-w-[84%] flex-col items-end gap-2 self-end">
-            <div className="rounded-[18px_6px_18px_18px] bg-accent px-4 py-2.5 text-white [&_rt]:text-accent-rt">{jp}</div>
+            <div className="rounded-[18px_6px_18px_18px] bg-primary px-4 py-2.5 text-white [&_rt]:text-primary-rt">{jp}</div>
             {l.card &&
               (l.card.tag === 'OK' ? (
                 <div className="flex items-center gap-2.5 rounded-xl border border-line bg-card px-3.5 py-2">
@@ -398,7 +398,7 @@ function App() {
                     const c = changedPart(l.text, l.card.fixed)
                     return (
                       <>
-                        <div lang="ja" className="font-jp text-[16px] text-muted">{c.start}<s className="decoration-red">{c.wrong}</s>{c.end}</div>
+                        <div lang="ja" className="font-jp text-[16px] text-muted-foreground">{c.start}<s className="decoration-red">{c.wrong}</s>{c.end}</div>
                         <div lang="ja" className="font-jp text-[16px]">{c.start}{c.fixed && <span className="border-b-2 border-red font-bold text-red-ink">{c.fixed}</span>}{c.end}</div>
                       </>
                     )
@@ -409,11 +409,11 @@ function App() {
           </div>
           )
         })}
-        {busy && <p className="text-muted">…</p>}
+        {busy && <p className="text-muted-foreground">…</p>}
         </div>
       </div>
       <footer className="flex flex-col gap-3 border-t border-line bg-paper-2 px-8 pt-3.5 pb-[18px]">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-muted">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-muted-foreground">
           {held && (
             <span className="flex items-center gap-1.5 font-semibold text-red">
               <span className="size-2 rounded-full bg-red motion-safe:animate-pulse" />
@@ -425,7 +425,7 @@ function App() {
         <label htmlFor="msg" className="sr-only">
           Type a message
         </label>
-        <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent">
+        <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary">
           <input
             id="msg"
             lang="ja"
@@ -440,7 +440,7 @@ function App() {
             aria-label="Send"
             disabled={!text.trim()}
             onClick={send}
-            className="flex size-11 flex-none items-center justify-center rounded-full bg-accent text-white disabled:bg-accent-muted"
+            className="flex size-11 flex-none items-center justify-center rounded-full bg-primary text-white disabled:bg-primary-muted"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M5 12h14M13 6l6 6-6 6" />
