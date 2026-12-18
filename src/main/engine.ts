@@ -10,11 +10,13 @@ type Opts = {
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order
+  silenceMs?: number // silence after the partner stops talking that brings an easier question (default 8000)
 }
 
 const SYSTEM =
-  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。絵文字とマークダウンは使わないでください。'
+  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。'
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
+const EASIER = '（相手は答えられませんでした。前の質問より、もっとやさしくて短い質問を一つだけしてください。）'
 const CORRECT =
   'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
 const CARD_FORMAT = {
@@ -28,6 +30,7 @@ export class TurnEngine {
   transcript: Line[] = []
   private pending: Line[] = [] // user lines that wait for a card
   private cardCall?: AbortController
+  private silence?: NodeJS.Timeout
   constructor(private o: Opts) {}
 
   start() {
@@ -35,6 +38,7 @@ export class TurnEngine {
   }
 
   async say(text: string) {
+    this.listening()
     const line: Line = { role: 'user', text }
     this.push(line)
     this.pending.push(line)
@@ -61,6 +65,11 @@ export class TurnEngine {
       return this.note(`whisper.cpp is not reachable at ${this.o.whisperUrl} (${(e as Error).message}). Start whisper-server and try again.`)
     }
     if (text) await this.say(text)
+  }
+
+  // The user started to speak: no easier question now.
+  listening() {
+    clearTimeout(this.silence)
   }
 
   note(text: string) {
@@ -115,7 +124,11 @@ export class TurnEngine {
         .replace(/\p{Extended_Pictographic}|\uFE0F|[*#`]/gu, '') // emoji and markdown would be read aloud
         .trim()
       this.push({ role: 'partner', text })
-      await this.speak(text)
+      const talkMs = await this.speak(text)
+      // Silence counts from the end of the partner voice. Each easier question arms the timer again: the talk never ends by itself.
+      this.listening()
+      this.silence = setTimeout(() => void this.reply([...this.history(), { role: 'user', content: EASIER }]), talkMs + (this.o.silenceMs ?? 8000))
+      this.silence.unref?.()
     } catch (e) {
       this.push({
         role: 'error',
@@ -124,9 +137,12 @@ export class TurnEngine {
     }
   }
 
+  // Returns the time in ms until the voice stops playing, from the WAV lengths.
   private async speak(text: string) {
     const v = this.o.voice
-    if (!v) return
+    if (!v) return 0
+    let first = 0
+    let played = 0
     try {
       const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { id: number }[] }[]
       const sp = speakers.find((s) => s.name === v.name)
@@ -139,7 +155,10 @@ export class TurnEngine {
         if (!q.ok) throw new Error(`HTTP ${q.status}`)
         const w = await fetch(`${v.url}/synthesis?speaker=${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await q.text() })
         if (!w.ok) throw new Error(`HTTP ${w.status}`)
-        this.o.onAudio?.(new Uint8Array(await w.arrayBuffer()))
+        const audio = new Uint8Array(await w.arrayBuffer())
+        first ||= Date.now()
+        if (audio.length > 44) played += ((audio.length - 44) / Buffer.from(audio).readUInt32LE(28)) * 1000
+        this.o.onAudio?.(audio)
       }
     } catch (e) {
       this.push({
@@ -150,6 +169,7 @@ export class TurnEngine {
             : `AivisSpeech voice failed at ${v.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
       })
     }
+    return Math.max(0, first + played - Date.now())
   }
 }
 
