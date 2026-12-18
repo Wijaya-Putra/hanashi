@@ -61,7 +61,9 @@ app.whenReady().then(() => {
       ),
     ),
   )
-  ipcMain.handle('start', async () => (await ready, engine.start()))
+  // The greeting runs once per launch. A window reload only gets the transcript again.
+  const greeted = ready.then(() => engine.start())
+  ipcMain.handle('start', () => greeted.then(() => win.webContents.send('transcript', engine.transcript)))
   ipcMain.handle('say', (_e, text: string) => engine.say(text))
   ipcMain.handle('hear', (_e, samples: Float32Array) => engine.hear(samples))
   ipcMain.handle('settings', () => settings)
