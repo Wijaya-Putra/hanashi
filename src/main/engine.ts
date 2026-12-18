@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { CONFIRM_SESSIONS, Fact, loadProfile, saveProfile } from './profile'
 
 export type Card = { fixed: string; note: string; tag: string }
 export type Ruby = { text: string; reading: string }[]
@@ -16,6 +17,7 @@ type Opts = {
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order
   silenceMs?: number // silence after the partner stops talking that brings an easier question (default 8000)
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
+  profileFile?: string // remembered facts about the user; no file means no memory
   mistakeBank?: string // JSON file of grammar tag -> count, filled from the cards
 }
 
@@ -28,6 +30,27 @@ const CORRECT =
 const SUMMARIZE =
   'Summarize this Japanese conversation in a few short English sentences: the topics and the facts the learner told. The first message can be the summary so far: keep its content.'
 const SUMMARY_EVERY = 20 // user turns
+const EXTRACT_EVERY = 10 // user turns
+const EXTRACT =
+  'List new facts about the learner from these lines the learner said in Japanese: name, home, work, family, hobbies, likes, plans. Return JSON. "facts": a list. Each fact has "text": one short English line, and "quote": the exact words of the learner. Skip facts in the known list. Return an empty list when there is no new fact.'
+const PROFILE_LIMIT = 30 // facts; about 400 tokens in the prompt
+const MERGE =
+  'Merge these facts about a learner into one short English line. Return JSON. "text": the merged line. "quote": the most useful source quote of these facts.'
+const FACT_FORMAT = {
+  type: 'object',
+  properties: { text: { type: 'string' }, quote: { type: 'string' } },
+  required: ['text', 'quote'],
+}
+const FACTS_FORMAT = {
+  type: 'object',
+  properties: {
+    facts: {
+      type: 'array',
+      items: { type: 'object', properties: { text: { type: 'string' }, quote: { type: 'string' } }, required: ['text', 'quote'] },
+    },
+  },
+  required: ['facts'],
+}
 const CARD_FORMAT = {
   type: 'object',
   properties: { fixed: { type: 'string' }, note: { type: 'string' }, tag: { type: 'string' } },
@@ -56,9 +79,38 @@ export class TurnEngine {
   summary = '' // rolling summary of the lines before `summarized`
   private summarized = 0
   private file?: string
+  facts: Fact[] = []
+  private extracted = 0 // user lines before this transcript index are extracted
+  private extractDue = false
+  private extractCall?: AbortController
+  private pastSummaries: string[] = [] // the last 3 earlier sessions, oldest first
   constructor(private o: Opts) {
+    if (o.profileFile) {
+      try {
+        // Each engine is one session: every known fact is one session older.
+        this.facts = loadProfile(o.profileFile).map((f) => ({ ...f, sessions: f.sessions + 1 }))
+        if (this.facts.length) saveProfile(o.profileFile, this.facts)
+      } catch (e) {
+        // No memory this session, and the file stays as it is, so the user can fix it.
+        this.transcript.push({ role: 'error', text: `The profile file ${o.profileFile} is broken (${(e as Error).message}). Fix or delete it and restart the app.` })
+        this.o = { ...o, profileFile: undefined }
+      }
+    }
     if (o.sessionDir) {
       mkdirSync(o.sessionDir, { recursive: true })
+      // File names are ISO times, so name order is time order.
+      this.pastSummaries = readdirSync(o.sessionDir)
+        .filter((f) => f.endsWith('.json'))
+        .sort()
+        .map((f) => {
+          try {
+            return (JSON.parse(readFileSync(join(o.sessionDir!, f), 'utf-8')) as { summary?: string }).summary ?? ''
+          } catch {
+            return '' // a broken session file does not stop the app
+          }
+        })
+        .filter(Boolean)
+        .slice(-3)
       this.file = join(o.sessionDir, `${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
     }
   }
@@ -75,9 +127,53 @@ export class TurnEngine {
     // The reply goes first. Ollama runs one request at a time, so a running card call stops and runs again later.
     this.cardCall?.abort()
     this.cardCall = undefined
+    this.extractCall?.abort()
     await this.reply(this.history())
-    void this.correct()
-    if (this.transcript.filter((l) => l.role === 'user').length % SUMMARY_EVERY === 0) void this.summarize()
+    const turns = this.transcript.filter((l) => l.role === 'user').length
+    if (turns % EXTRACT_EVERY === 0) this.extractDue = true
+    // Extraction runs in idle time: after the reply and after all waiting cards.
+    void this.correct().then(() => {
+      if (this.extractDue && !this.pending.length) void this.extract()
+    })
+    if (turns % SUMMARY_EVERY === 0) void this.summarize()
+  }
+
+  // App close: keep the facts from the lines since the last extraction.
+  async close() {
+    this.listening()
+    await this.extract()
+  }
+
+  // Facts from the user lines since the last run go into the profile file. The next say() stops it; it runs again later.
+  private async extract() {
+    if (!this.o.profileFile) return
+    this.extractCall?.abort()
+    const ctl = (this.extractCall = new AbortController())
+    const upTo = this.transcript.length
+    const lines = this.transcript.slice(this.extracted, upTo).filter((l) => l.role === 'user').map((l) => l.text)
+    try {
+      if (lines.length) {
+        const known = this.facts.map((f) => f.text).join('\n')
+        const messages = [{ role: 'system', content: `${EXTRACT}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
+        const { facts } = JSON.parse(await this.chat(messages, FACTS_FORMAT, ctl.signal)) as { facts: Fact[] }
+        const next = [...this.facts, ...facts.filter((f) => f.text && f.quote).map((f) => ({ text: f.text, quote: f.quote, sessions: 0 }))]
+        if (next.length > PROFILE_LIMIT) {
+          // The oldest facts become one. The profile changes only when the merge succeeds, so no fact is lost.
+          const old = next.splice(0, next.length - PROFILE_LIMIT + 1)
+          const merge = [{ role: 'system', content: MERGE }, { role: 'user', content: old.map((f) => `${f.text} (「${f.quote}」)`).join('\n') }]
+          const m = JSON.parse(await this.chat(merge, FACT_FORMAT, ctl.signal)) as Fact
+          if (!m.text || !m.quote) throw new Error('incomplete merge')
+          next.unshift({ text: m.text, quote: m.quote, sessions: Math.min(...old.map((f) => f.sessions)) })
+        }
+        this.facts = next
+        saveProfile(this.o.profileFile, this.facts)
+      }
+      this.extracted = upTo
+      this.extractDue = false
+    } catch {
+      if (!ctl.signal.aborted) this.extractDue = false // a bad answer: the next run (turn 10 more, or close) tries these lines again
+    }
+    if (this.extractCall === ctl) this.extractCall = undefined
   }
 
   // shortcut: the summary call does not yield to a reply like the card call does; fine at one call per 20 turns.
@@ -220,9 +316,20 @@ export class TurnEngine {
       .map((l) => ({ role: l.role === 'user' ? 'user' : 'assistant', content: l.text })))
   }
 
+  // The partner prompt with what the partner remembers about the user.
+  private system() {
+    const facts = this.facts.map((f) => `- ${f.text}${f.sessions < CONFIRM_SESSIONS ? ' (unconfirmed: ask the user「〜ですよね？」before you rely on it)' : ''}`)
+    const past = this.pastSummaries.map((s) => `- ${s}`)
+    return [
+      SYSTEM + this.focus(),
+      ...(facts.length ? ['What you know about the user:', ...facts] : []),
+      ...(past.length ? ['Earlier sessions, oldest first:', ...past] : []),
+    ].join('\n')
+  }
+
   private async reply(messages: { role: string; content: string }[]) {
     try {
-      const text = (await this.chat([{ role: 'system', content: SYSTEM + this.focus() }, ...messages]))
+      const text = (await this.chat([{ role: 'system', content: this.system() }, ...messages]))
         .replace(/\p{Extended_Pictographic}|\uFE0F|[*#`]/gu, '') // emoji and markdown would be read aloud
         .trim()
       this.push({ role: 'partner', text })
