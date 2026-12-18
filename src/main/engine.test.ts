@@ -1,13 +1,17 @@
 import { createServer, Server } from "node:http";
 import { AddressInfo } from "node:net";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { Card, Line, TurnEngine } from "./engine";
 
 let server: Server | undefined;
-afterEach(() => server?.close());
+let requests: { format?: { properties: object }; messages: { role: string; content: string }[] }[] = [];
+afterEach(() => {
+  server?.close();
+  requests = [];
+});
 
 const OK: Card = { fixed: "", note: "No mistake.", tag: "OK" };
 
@@ -15,7 +19,7 @@ const OK: Card = { fixed: "", note: "No mistake.", tag: "OK" };
 // Like Ollama with one parallel request, it serves one request at a time; a request the client drops frees the slot.
 async function fakeOllama(
   replies: string[],
-  card: (sentence: string) => object =(s) => ({ ...OK, fixed: s }),
+  card: (sentence: string, body: { format: { properties: object } }) => object = (s) => ({ ...OK, fixed: s }),
   cardMs = 0,
 ) {
   let n = 0;
@@ -24,6 +28,7 @@ async function fakeOllama(
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(c)).on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      requests.push(body);
       res.setHeader("content-type", "application/json");
       const answer = (content: string) => res.end(JSON.stringify({ message: { role: "assistant", content } }));
       slot = slot.then(
@@ -31,7 +36,7 @@ async function fakeOllama(
           new Promise<void>((done) => {
             res.on("close", done);
             if (!body.format) return answer(replies[n++]);
-            setTimeout(() => answer(JSON.stringify(card(body.messages.at(-1).content))), cardMs);
+            setTimeout(() => answer(JSON.stringify(card(body.messages.at(-1).content, body))), cardMs);
           }),
       );
     });
@@ -366,4 +371,114 @@ test("furigana that does not match the line text shows no readings", async () =>
   await e.start();
   await e.furigana(0);
   expect(e.transcript[0].ruby).toBeUndefined();
+});
+
+// Memory: the fake answers an extraction call (format with "facts") with facts(lines) and a merge call (format with "quote" only) with merged.
+const memoryCard = (facts: (lines: string) => object[], merged = { text: "MERGED", quote: "q" }) =>
+  (s: string, body: { format: { properties: object } }) =>
+    "facts" in body.format.properties ? { facts: facts(s) } : "quote" in body.format.properties ? merged : { ...OK, fixed: s };
+const tmp = () => mkdtempSync(join(tmpdir(), "hanashi-"));
+const profile = (file: string) => JSON.parse(readFileSync(file, "utf-8"));
+const replyPrompt = () => requests.filter((r) => !r.format).at(-1)!.messages[0].content;
+
+test("facts are extracted with source quotes at turn 10, after the reply", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const replies = ["こんにちは！", ...Array.from({ length: 10 }, (_, i) => `答え${i + 1}`)];
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(replies, memoryCard((lines) => (lines.includes("猫") ? [{ text: "Has a cat.", quote: "猫がいます。" }] : []))),
+    model: "x",
+    profileFile,
+  });
+  await e.start();
+  await e.say("猫がいます。");
+  for (let i = 2; i < 10; i++) await e.say(`文${i}`);
+  await new Promise((r) => setTimeout(r, 100));
+  expect(existsSync(profileFile)).toBe(false);
+  await e.say("文10");
+  await vi.waitFor(() => expect(profile(profileFile).facts).toMatchObject([{ text: "Has a cat.", quote: "猫がいます。" }]));
+  const extraction = requests.findIndex((r) => r.format && "facts" in r.format.properties);
+  const lastReply = requests.map((r) => !r.format).lastIndexOf(true);
+  expect(extraction).toBeGreaterThan(lastReply);
+});
+
+test("app close extracts the facts of a short session", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "いいね。"], memoryCard(() => [{ text: "Lives in Osaka.", quote: "大阪に住んでいます。" }])),
+    model: "x",
+    profileFile,
+  });
+  await e.start();
+  await e.say("大阪に住んでいます。");
+  await e.close();
+  expect(profile(profileFile).facts).toMatchObject([{ text: "Lives in Osaka.", quote: "大阪に住んでいます。" }]);
+});
+
+test("a new fact is unconfirmed, and the partner asks before it relies on it; after 3 sessions it is confirmed", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  writeFileSync(profileFile, JSON.stringify({ facts: [] }));
+  const session = async (say?: string) => {
+    const e = new TurnEngine({
+      ollamaUrl: await fakeOllama(["こんにちは！", "そう。"], memoryCard(() => [{ text: "Has a cat.", quote: "猫がいます。" }])),
+      model: "x",
+      profileFile,
+    });
+    await e.start();
+    if (say) await e.say(say);
+    await e.close();
+    server!.close();
+    return replyPrompt();
+  };
+  await session("猫がいます。");
+  expect(await session()).toMatch(/Has a cat\..*unconfirmed/);
+  expect(await session()).toMatch(/Has a cat\..*unconfirmed/);
+  const prompt = await session();
+  expect(prompt).toContain("Has a cat.");
+  expect(prompt).not.toMatch(/unconfirmed/);
+});
+
+test("the partner prompt includes the last 3 session summaries", async () => {
+  const sessionDir = tmp();
+  ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"].forEach((d, i) =>
+    writeFileSync(join(sessionDir, `${d}T00-00-00-000Z.json`), JSON.stringify({ transcript: [], summary: `SUMMARY${i + 1}` })),
+  );
+  writeFileSync(join(sessionDir, "2026-01-05T00-00-00-000Z.json"), JSON.stringify({ transcript: [], summary: "" }));
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！"]), model: "x", sessionDir });
+  await e.start();
+  const prompt = replyPrompt();
+  expect(prompt).toMatch(/SUMMARY2.*SUMMARY3.*SUMMARY4/s);
+  expect(prompt).not.toContain("SUMMARY1");
+});
+
+test("the oldest facts merge into one when the profile goes over 30 facts", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const old = Array.from({ length: 30 }, (_, i) => ({ text: `fact${i}`, quote: `q${i}`, sessions: 5 }));
+  writeFileSync(profileFile, JSON.stringify({ facts: old }));
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(
+      ["こんにちは！", "いいね。"],
+      memoryCard(() => [{ text: "new1", quote: "n1" }, { text: "new2", quote: "n2" }], { text: "fact0 and fact1 and fact2", quote: "q0" }),
+    ),
+    model: "x",
+    profileFile,
+  });
+  await e.start();
+  await e.say("いろいろ。");
+  await e.close();
+  const facts = profile(profileFile).facts.map((f: { text: string }) => f.text);
+  expect(facts).toHaveLength(30);
+  expect(facts[0]).toBe("fact0 and fact1 and fact2");
+  expect(facts.slice(1, 3)).toEqual(["fact3", "fact4"]);
+  expect(facts.slice(-2)).toEqual(["new1", "new2"]);
+});
+
+test("a broken profile file shows a clear error and is never overwritten", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  writeFileSync(profileFile, "{broken");
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "そう。"], memoryCard(() => [{ text: "x", quote: "y" }])), model: "x", profileFile });
+  await e.start();
+  await e.say("はい。");
+  await e.close();
+  expect(e.transcript[0].text).toMatch(/profile\.json/);
+  expect(readFileSync(profileFile, "utf-8")).toBe("{broken");
 });
