@@ -6,3 +6,4 @@ bench/models/
 __pycache__/
 node_modules/
 out/
+src/renderer/public/vad/

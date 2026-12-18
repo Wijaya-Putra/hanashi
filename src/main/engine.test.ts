@@ -1,5 +1,7 @@
 import { createServer, Server } from "node:http";
 import { AddressInfo } from "node:net";
+import { readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "vitest";
 import { TurnEngine } from "./engine";
 
@@ -130,4 +132,79 @@ test("emoji and markdown marks are removed from the reply", async () => {
   });
   await e.start();
   expect(e.transcript[0].text).toBe("こんにちは！ 元気ですか？");
+});
+
+// Fake whisper.cpp server: /inference answers with a fixed text and keeps the uploaded body.
+async function fakeWhisper(text: string) {
+  const bodies: Buffer[] = [];
+  const w = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c)).on("end", () => {
+      bodies.push(Buffer.concat(chunks));
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ text }));
+    });
+  });
+  await new Promise<void>((r) => w.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${(w.address() as AddressInfo).port}`,
+    bodies,
+    close: () => w.close(),
+  };
+}
+
+test("a spoken line shows in the transcript as heard, mistakes kept, then gets a reply", async () => {
+  const whisper = await fakeWhisper(" 昨日は学校に行きます。\n");
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "そうですか。"]),
+    model: "x",
+    whisperUrl: whisper.url,
+  });
+  await e.start();
+  await e.hear(new Float32Array(1600));
+  whisper.close();
+  expect(e.transcript.map((l) => [l.role, l.text])).toEqual([
+    ["partner", "こんにちは！"],
+    ["user", "昨日は学校に行きます。"],
+    ["partner", "そうですか。"],
+  ]);
+  const body = whisper.bodies[0].toString("latin1");
+  expect(body).toContain("RIFF");
+  expect(body).toContain("WAVE");
+});
+
+test("an empty transcription starts no turn", async () => {
+  const whisper = await fakeWhisper("  ");
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "never"]),
+    model: "x",
+    whisperUrl: whisper.url,
+  });
+  await e.start();
+  await e.hear(new Float32Array(1600));
+  whisper.close();
+  expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！"]);
+});
+
+test("a down speech service shows a clear error and no crash", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！"]),
+    model: "x",
+    whisperUrl: "http://127.0.0.1:1",
+  });
+  await e.start();
+  await e.hear(new Float32Array(1600));
+  expect(e.transcript.map((l) => l.role)).toEqual(["partner", "error"]);
+  expect(e.transcript[1].text).toMatch(/whisper/i);
+});
+
+test("no audio file is written", async () => {
+  const files = () => [...readdirSync(process.cwd()), ...readdirSync(tmpdir())].filter((f) => /\.(wav|pcm|raw|webm|ogg|mp3)$/i.test(f));
+  const before = files();
+  const whisper = await fakeWhisper("はい。");
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "うん。"]), model: "x", whisperUrl: whisper.url });
+  await e.start();
+  await e.hear(new Float32Array(1600));
+  whisper.close();
+  expect(files()).toEqual(before);
 });

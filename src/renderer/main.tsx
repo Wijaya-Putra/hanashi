@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 
@@ -7,6 +8,8 @@ const api = (window as unknown as {
   hanashi: {
     start(): Promise<void>
     say(t: string): Promise<void>
+    hear(samples: Float32Array): Promise<void>
+    settings(): Promise<{ pushToTalk: string }>
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
   }
@@ -29,20 +32,54 @@ function App() {
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(true)
+  const [mic, setMic] = useState('')
+  const busyRef = useRef(true) // the voice callback needs the current value, not the first render's
+
+  // One turn at a time: speech or typing during a reply is ignored.
+  async function turn(run: () => Promise<void>) {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      await run()
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
 
   useEffect(() => {
     api.onTranscript(setLines)
     api.onAudio(enqueue)
-    api.start().then(() => setBusy(false))
+    api.start().then(() => ((busyRef.current = false), setBusy(false)))
+    // Headphones only: the partner voice must not reach the microphone.
+    api.settings().then(async ({ pushToTalk }) => {
+      let vad: MicVAD
+      try {
+        vad = await MicVAD.new({
+          // Full URL: a relative path resolves against the bundled library module, not the page.
+          baseAssetPath: new URL('vad/', location.href).href,
+          onnxWASMBasePath: new URL('vad/', location.href).href,
+          startOnLoad: !pushToTalk,
+          submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
+          ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
+          onSpeechEnd: (samples) => turn(() => api.hear(samples)),
+        })
+      } catch (e) {
+        return setMic(`Microphone is not available (${(e as Error).message}). Typing still works.`)
+      }
+      if (!pushToTalk) return setMic('🎤 Listening (headphones only)')
+      setMic(`🎤 Hold ${pushToTalk} to talk (headphones only)`)
+      addEventListener('keydown', (e) => e.code === pushToTalk && !e.repeat && vad.start())
+      addEventListener('keyup', (e) => e.code === pushToTalk && vad.pause())
+    })
   }, [])
 
-  async function send() {
+  function send() {
     const t = text.trim()
     if (!t || busy) return
     setText('')
-    setBusy(true)
-    await api.say(t)
-    setBusy(false)
+    turn(() => api.say(t))
   }
 
   return (
@@ -55,6 +92,7 @@ function App() {
         ))}
         {busy && <p className="text-gray-400">…</p>}
       </div>
+      {mic && <p className={mic.startsWith('🎤') ? 'text-sm text-gray-500' : 'text-sm text-red-600'}>{mic}</p>}
       <input
         className="rounded border p-2"
         value={text}
