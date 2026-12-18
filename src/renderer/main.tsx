@@ -3,7 +3,7 @@ import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line } from '../main/engine'
-import { CONFIRM_SESSIONS, type Fact } from '../main/fact'
+import { CONFIRM_SESSIONS, newFacts, type Fact } from '../main/fact'
 import { errorTitle } from './errorTitle'
 const api = (window as unknown as {
   hanashi: {
@@ -36,38 +36,62 @@ function enqueue(wav: Uint8Array) {
   )
 }
 
-// The fact line with an Edit button. Edit turns it into a text box: Enter saves, Escape keeps the old line.
-// (Electron has no window.prompt.)
-function FactText({ f, onEdit }: { f: Fact; onEdit?: () => void }) {
+const icon = (d: string) => (
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={d} />
+  </svg>
+)
+
+// Edit turns the fact line into a text box: Enter saves, Escape keeps the old line. (Electron has no window.prompt.)
+function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
   const [draft, setDraft] = useState<string>()
-  if (draft === undefined)
-    return (
-      <>
-        {f.text}
-        <button className="ml-2 text-xs text-blue-600" onClick={() => setDraft(f.text)}>
-          Edit
-        </button>
-      </>
-    )
+  const left = CONFIRM_SESSIONS - f.sessions
+  const iconButton = 'flex size-10 items-center justify-center rounded-lg hover:bg-paper'
   return (
-    <input
-      autoFocus
-      className="rounded border px-1"
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => setDraft(undefined)}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') setDraft(undefined)
-        if (e.key !== 'Enter') return
-        if (draft.trim() && draft !== f.text) (void api.editFact(f.id, draft), onEdit?.())
-        setDraft(undefined)
-      }}
-    />
+    <article className="flex items-start gap-3.5 rounded-xl border border-line bg-card px-4 py-3.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {isNew && <span className="rounded-[10px] bg-red px-2 py-0.5 text-[11px] font-semibold tracking-[0.06em] text-white">NEW</span>}
+          {draft === undefined ? (
+            <span className="text-[15px] font-medium">{f.text}</span>
+          ) : (
+            <input
+              autoFocus
+              aria-label="Fact"
+              className="min-w-0 flex-1 rounded-[10px] border-2 border-accent px-3 text-[15px]"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={() => setDraft(undefined)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setDraft(undefined)
+                if (e.key !== 'Enter') return
+                if (draft.trim() && draft !== f.text) void api.editFact(f.id, draft)
+                setDraft(undefined)
+              }}
+            />
+          )}
+          {left > 0 && (
+            <span className="rounded px-[7px] py-0.5 text-[11px] font-semibold text-red-ink bg-red-soft">
+              Unconfirmed · {left} {left === 1 ? 'session' : 'sessions'} left
+            </span>
+          )}
+        </div>
+        <div lang="ja" className="font-jp text-[13px] text-muted">「{f.quote}」</div>
+      </div>
+      <div className="flex gap-0.5">
+        <button type="button" aria-label="Edit fact" className={`${iconButton} text-ink-2`} onClick={() => setDraft(f.text)}>
+          {icon('M4 20h4L19 9l-4-4L4 16z')}
+        </button>
+        <button type="button" aria-label="Delete fact" className={`${iconButton} text-red-ink`} onClick={() => api.deleteFact(f.id)}>
+          {icon('M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13')}
+        </button>
+      </div>
+    </article>
   )
 }
 
 // Buttons, not links: the app has no routing.
-function Sidebar({ memory, go }: { memory: boolean; go: (memory: boolean) => void }) {
+function Sidebar({ memory, go, fresh }: { memory: boolean; go: (memory: boolean) => void; fresh: number }) {
   const link = (active: boolean) =>
     `flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2.5 text-left hover:text-red ${active ? 'bg-nav-active font-semibold' : ''}`
   return (
@@ -90,6 +114,7 @@ function Sidebar({ memory, go }: { memory: boolean; go: (memory: boolean) => voi
             <path d="M8 9h8M8 13h5" />
           </svg>
           Memory
+          {fresh > 0 && <span className="ml-auto rounded-[10px] bg-red px-2 py-px text-[12px] font-normal text-white">{fresh} new</span>}
         </button>
       </nav>
       <div className="mt-auto flex items-center gap-2 text-[12px] leading-normal text-muted">
@@ -100,36 +125,55 @@ function Sidebar({ memory, go }: { memory: boolean; go: (memory: boolean) => voi
   )
 }
 
-function Memory({ facts }: { facts: Fact[] }) {
+function Memory({ facts, fresh }: { facts: Fact[]; fresh: string[] }) {
+  const [unconfirmedOnly, setUnconfirmedOnly] = useState(false)
+  const unconfirmed = facts.filter((f) => f.sessions < CONFIRM_SESSIONS)
+  const filter = (pressed: boolean) =>
+    `min-h-9 rounded-[18px] border border-line-strong px-3.5 text-[13px] ${pressed ? 'bg-ink text-paper' : 'bg-card text-ink'}`
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-2 p-4">
-      <h1 className="font-bold">Memory ({facts.length} facts)</h1>
-      <ul className="flex-1 space-y-2 overflow-y-auto">
-        {facts.map((f) => (
-          <li key={f.id} className="rounded border p-2">
-            <p>
-              <FactText f={f} /> {f.sessions < CONFIRM_SESSIONS && <span className="text-xs text-gray-400">unconfirmed</span>}
-            </p>
-            <p className="text-sm text-gray-500">「{f.quote}」</p>
-            <button className="text-xs text-red-600" onClick={() => api.deleteFact(f.id)}>
-              Delete
-            </button>
-          </li>
+    <main className="flex min-w-0 flex-1 flex-col gap-6 overflow-y-auto px-8 pt-7 pb-10">
+      <header className="flex flex-wrap items-end gap-x-6 gap-y-4">
+        <div className="mr-auto flex flex-col gap-1">
+          <h1 className="text-[26px] font-semibold">What Hanashi remembers</h1>
+          <p className="text-muted">Every fact the partner uses about you. Edit or delete anything.</p>
+        </div>
+        <div className="flex min-w-[300px] flex-col gap-1.5">
+          <div className="flex justify-between gap-3 text-[12px] text-muted">
+            <span>Profile size</span>
+            <span>{facts.length} of ~30 facts</span>
+          </div>
+          <div className="h-1.5 rounded-[3px] bg-line">
+            <div className="h-1.5 rounded-[3px] bg-accent" style={{ width: `${Math.min(100, (facts.length / 30) * 100)}%` }} />
+          </div>
+        </div>
+      </header>
+      <section className="flex flex-col gap-3">
+        <div className="flex items-center gap-1.5">
+          <h2 className="mr-auto text-[15px] font-semibold">Profile facts</h2>
+          <button type="button" aria-pressed={!unconfirmedOnly} className={filter(!unconfirmedOnly)} onClick={() => setUnconfirmedOnly(false)}>
+            All
+          </button>
+          <button type="button" aria-pressed={unconfirmedOnly} className={filter(unconfirmedOnly)} onClick={() => setUnconfirmedOnly(true)}>
+            Unconfirmed · {unconfirmed.length}
+          </button>
+        </div>
+        {(unconfirmedOnly ? unconfirmed : facts).map((f) => (
+          <FactCard key={f.id} f={f} isNew={fresh.includes(f.id)} />
         ))}
-        {!facts.length && <p className="text-gray-400">No facts yet.</p>}
-      </ul>
-    </div>
+        {!facts.length && <p className="text-muted">No facts yet.</p>}
+      </section>
+    </main>
   )
 }
 
 function App() {
   const [facts, setFacts] = useState<Fact[]>([])
-  const [notices, setNotices] = useState<Fact[]>([]) // new facts the user has not dismissed yet
+  const [fresh, setFresh] = useState<string[]>([]) // ids of the new facts
   const [memory, setMemory] = useState(false)
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(true)
-  const [mic, setMic] = useState('')
+  const [mic, setMic] = useState<ReactNode>()
   const [held, setHeld] = useState(false) // push-to-talk key is down: the microphone is on
   const busyRef = useRef(true) // the voice callback needs the current value, not the first render's
   const [furigana, setFurigana] = useState(false)
@@ -167,7 +211,7 @@ function App() {
     api.settings().then((s) => setPartner(s.voice))
     api.onFacts((f, added) => {
       setFacts(f)
-      setNotices((n) => [...n.filter((x) => f.some((y) => y.id === x.id)), ...added])
+      setFresh((n) => newFacts(n, f, added))
     })
     api.start().then(() => ((busyRef.current = false), setBusy(false)))
     // Headphones only: the partner voice must not reach the microphone.
@@ -185,10 +229,14 @@ function App() {
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
         })
       } catch (e) {
-        return setMic(`Microphone is not available (${(e as Error).message}). Typing still works.`)
+        return setMic(<span className="text-red">Microphone is not available ({(e as Error).message}). Typing still works.</span>)
       }
-      if (!pushToTalk) return setMic('🎤 Listening (headphones only)')
-      setMic(`🎤 Hold ${pushToTalk} to talk (headphones only)`)
+      if (!pushToTalk) return setMic('Listening (headphones only)')
+      setMic(
+        <>
+          Hold <kbd className="rounded border border-b-2 border-line-strong bg-card px-[5px] font-[inherit]">{pushToTalk}</kbd> to talk when the text box isn’t active (headphones only).
+        </>,
+      )
       addEventListener('keydown', (e) => e.code === pushToTalk && !e.repeat && (setHeld(true), vad.start()))
       addEventListener('keyup', (e) => e.code === pushToTalk && (setHeld(false), vad.pause()))
     })
@@ -203,16 +251,20 @@ function App() {
 
   const shell = (screen: ReactNode) => (
     <div className="flex h-screen bg-paper font-sans text-[14px] text-ink">
-      <Sidebar memory={memory} go={setMemory} />
+      <Sidebar memory={memory} go={go} fresh={memory ? 0 : fresh.length} />
       {screen}
     </div>
   )
-  if (memory) return shell(<Memory facts={facts} />)
-  const dismiss = (f: Fact) => setNotices((n) => n.filter((x) => x !== f))
+  // Opening Memory clears the count; the NEW tags stay until the learner leaves Memory.
+  function go(toMemory: boolean) {
+    if (memory && !toMemory) setFresh([])
+    setMemory(toMemory)
+  }
+  if (memory) return shell(<Memory facts={facts} fresh={fresh} />)
 
   return shell(
-    <div className="flex min-w-0 flex-1 flex-col gap-2 p-4">
-      <header className="flex items-center gap-5 border-b border-line pb-4">
+    <div className="flex min-w-0 flex-1 flex-col">
+      <header className="flex items-center gap-5 border-b border-line px-8 py-5">
         <h1 className="mr-auto text-[18px] font-semibold">Talk</h1>
         <button
           type="button"
@@ -226,18 +278,7 @@ function App() {
           </span>
         </button>
       </header>
-      {notices.map((f) => (
-        <div key={f.id} className="rounded border border-blue-200 bg-blue-50 p-2 text-sm">
-          New fact: <FactText f={f} onEdit={() => dismiss(f)} /> <span className="text-gray-500">「{f.quote}」</span>
-          <button className="ml-2 text-xs text-blue-600" onClick={() => (dismiss(f), api.deleteFact(f.id))}>
-            Undo
-          </button>
-          <button className="ml-2 text-xs text-gray-400" onClick={() => dismiss(f)}>
-            OK
-          </button>
-        </div>
-      ))}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-5 pt-7">
+      <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
         <div className="mx-auto flex max-w-[780px] flex-col gap-[18px]">
         {lines.map((l, i) => {
           const jp = (
@@ -303,18 +344,42 @@ function App() {
         {busy && <p className="text-gray-400">…</p>}
         </div>
       </div>
-      {held ? (
-        <p className="animate-pulse text-sm font-bold text-red-600">🔴 Listening… release to send</p>
-      ) : (
-        mic && <p className={mic.startsWith('🎤') ? 'text-sm text-gray-500' : 'text-sm text-red-600'}>{mic}</p>
-      )}
-      <input
-        className="rounded border p-2"
-        value={text}
-        onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
-        onKeyDown={(e) => e.key === 'Enter' && send()}
-        placeholder="日本語で入力..."
-      />
+      <footer className="flex flex-col gap-3 border-t border-line bg-paper-2 px-8 pt-3.5 pb-[18px]">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-muted">
+          {held && (
+            <span className="flex items-center gap-1.5 font-semibold text-red">
+              <span className="size-2 rounded-full bg-red motion-safe:animate-pulse" />
+              Listening
+            </span>
+          )}
+          <span className="mr-auto">{mic}</span>
+        </div>
+        <label htmlFor="msg" className="sr-only">
+          Type a message
+        </label>
+        <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5">
+          <input
+            id="msg"
+            lang="ja"
+            className="min-w-0 flex-1 bg-transparent font-jp text-[17px] outline-none"
+            value={text}
+            onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
+            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && send()} // Enter that picks a kanji (IME) must not send
+            placeholder="日本語で入力… (Enter to send)"
+          />
+          <button
+            type="button"
+            aria-label="Send"
+            disabled={!text.trim()}
+            onClick={send}
+            className="flex size-11 flex-none items-center justify-center rounded-full bg-accent text-white disabled:bg-accent-muted"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
+          </button>
+        </div>
+      </footer>
     </div>
   )
 }
