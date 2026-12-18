@@ -33,6 +33,7 @@ function App() {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(true)
   const [mic, setMic] = useState('')
+  const [held, setHeld] = useState(false) // push-to-talk key is down: the microphone is on
   const busyRef = useRef(true) // the voice callback needs the current value, not the first render's
 
   // One turn at a time: speech or typing during a reply is ignored.
@@ -70,8 +71,8 @@ function App() {
       }
       if (!pushToTalk) return setMic('🎤 Listening (headphones only)')
       setMic(`🎤 Hold ${pushToTalk} to talk (headphones only)`)
-      addEventListener('keydown', (e) => e.code === pushToTalk && !e.repeat && vad.start())
-      addEventListener('keyup', (e) => e.code === pushToTalk && vad.pause())
+      addEventListener('keydown', (e) => e.code === pushToTalk && !e.repeat && (setHeld(true), vad.start()))
+      addEventListener('keyup', (e) => e.code === pushToTalk && (setHeld(false), vad.pause()))
     })
   }, [])
 
@@ -92,7 +93,11 @@ function App() {
         ))}
         {busy && <p className="text-gray-400">…</p>}
       </div>
-      {mic && <p className={mic.startsWith('🎤') ? 'text-sm text-gray-500' : 'text-sm text-red-600'}>{mic}</p>}
+      {held ? (
+        <p className="animate-pulse text-sm font-bold text-red-600">🔴 Listening… release to send</p>
+      ) : (
+        mic && <p className={mic.startsWith('🎤') ? 'text-sm text-gray-500' : 'text-sm text-red-600'}>{mic}</p>
+      )}
       <input
         className="rounded border p-2"
         value={text}
