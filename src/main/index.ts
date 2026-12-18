@@ -64,6 +64,7 @@ app.whenReady().then(() => {
     onAudio: (wav) => win.webContents.send('audio', wav),
     sessionDir: join(app.getPath('userData'), 'sessions'),
     profileFile: join(app.getPath('userData'), 'profile.json'),
+    mistakeBank: join(app.getPath('userData'), 'mistakes.json'),
   })
   closeEngine = () => engine.close()
   // The window opens at once. The first turn waits until the services answer.
