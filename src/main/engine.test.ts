@@ -14,7 +14,7 @@ const OK: Card = { fixed: "", note: "No mistake.", tag: "OK" };
 // Like Ollama with one parallel request, it serves one request at a time; a request the client drops frees the slot.
 async function fakeOllama(
   replies: string[],
-  card: (sentence: string) => Card = (s) => ({ ...OK, fixed: s }),
+  card: (sentence: string) => object =(s) => ({ ...OK, fixed: s }),
   cardMs = 0,
 ) {
   let n = 0;
@@ -271,4 +271,40 @@ test("no audio file is written", async () => {
   await e.hear(new Float32Array(1600));
   whisper.close();
   expect(files()).toEqual(before);
+});
+
+test("a tap on a partner line shows an English translation, without a new turn", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！お名前は？", "Hello! What is your name?"]),
+    model: "x",
+  });
+  await e.start();
+  await e.translate(0);
+  expect(e.transcript).toEqual([
+    { role: "partner", text: "こんにちは！お名前は？", translation: "Hello! What is your name?" },
+  ]);
+});
+
+test("furigana shows readings over the kanji of a line", async () => {
+  const parts = [
+    { text: "東京", reading: "とうきょう" },
+    { text: "はどう？", reading: "" },
+  ];
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["東京はどう？"], () => ({ parts })),
+    model: "x",
+  });
+  await e.start();
+  await e.furigana(0);
+  expect(e.transcript[0].ruby).toEqual(parts);
+});
+
+test("furigana that does not match the line text shows no readings", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["東京はどう？"], () => ({ parts: [{ text: "京都", reading: "きょうと" }] })),
+    model: "x",
+  });
+  await e.start();
+  await e.furigana(0);
+  expect(e.transcript[0].ruby).toBeUndefined();
 });

@@ -1,5 +1,6 @@
 export type Card = { fixed: string; note: string; tag: string }
-export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card }
+export type Ruby = { text: string; reading: string }[]
+export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card; translation?: string; ruby?: Ruby }
 
 class VoiceNotFound extends Error {}
 
@@ -21,6 +22,19 @@ const CARD_FORMAT = {
   type: 'object',
   properties: { fixed: { type: 'string' }, note: { type: 'string' }, tag: { type: 'string' } },
   required: ['fixed', 'note', 'tag'],
+}
+const TRANSLATE = 'Translate this Japanese line into natural English. Return only the English translation.'
+const FURIGANA =
+  'Split this Japanese line into parts, in order, so that the parts joined give the exact line. "reading": the hiragana reading for a part with kanji, or "" for a part without kanji. Return JSON.'
+const RUBY_FORMAT = {
+  type: 'object',
+  properties: {
+    parts: {
+      type: 'array',
+      items: { type: 'object', properties: { text: { type: 'string' }, reading: { type: 'string' } }, required: ['text', 'reading'] },
+    },
+  },
+  required: ['parts'],
 }
 
 // Headless turn engine. Text in, transcript out. Model service errors become transcript lines.
@@ -61,6 +75,33 @@ export class TurnEngine {
       return this.note(`whisper.cpp is not reachable at ${this.o.whisperUrl} (${(e as Error).message}). Start whisper-server and try again.`)
     }
     if (text) await this.say(text)
+  }
+
+  // Translate-on-tap: one extra model call. The translation stays on the line and is not part of the talk history.
+  async translate(i: number) {
+    const line = this.transcript[i]
+    if (!line || line.translation) return
+    try {
+      line.translation = (await this.chat([{ role: 'system', content: TRANSLATE }, { role: 'user', content: line.text }])).trim()
+      this.o.onChange?.([...this.transcript])
+    } catch (e) {
+      this.note(`Ollama is not reachable at ${this.o.ollamaUrl} (${(e as Error).message}). Start Ollama and try again.`)
+    }
+  }
+
+  // Furigana from the model: no dictionary dependency. A wrong split shows the plain line, not garbled text.
+  // shortcut: readings come from the model and can be wrong; use a dictionary (kuromoji) if users see bad readings.
+  async furigana(i: number) {
+    const line = this.transcript[i]
+    if (!line || line.ruby || !/\p{Script=Han}/u.test(line.text)) return
+    try {
+      const { parts } = JSON.parse(await this.chat([{ role: 'system', content: FURIGANA }, { role: 'user', content: line.text }], RUBY_FORMAT)) as { parts: Ruby }
+      if (parts.map((p) => p.text).join('') !== line.text) return
+      line.ruby = parts
+      this.o.onChange?.([...this.transcript])
+    } catch {
+      // No readings for this line; the line text still shows.
+    }
   }
 
   note(text: string) {

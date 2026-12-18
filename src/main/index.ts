@@ -66,6 +66,8 @@ app.whenReady().then(() => {
   ipcMain.handle('start', () => greeted.then(() => win.webContents.send('transcript', engine.transcript)))
   ipcMain.handle('say', (_e, text: string) => engine.say(text))
   ipcMain.handle('hear', (_e, samples: Float32Array) => engine.hear(samples))
+  ipcMain.handle('translate', (_e, i: number) => engine.translate(i))
+  ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
   ipcMain.handle('settings', () => settings)
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))
