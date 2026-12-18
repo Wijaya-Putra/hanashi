@@ -33,3 +33,7 @@
   --font-jp: "Zen Kaku Gothic New", sans-serif;
   --font-mincho: "Shippori Mincho", serif;
 }
+
+@layer base {
+  rt { font-size: 0.48em; color: var(--color-muted); letter-spacing: 0.02em; }
+}
