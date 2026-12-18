@@ -128,7 +128,7 @@ function App() {
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(true)
-  const [mic, setMic] = useState('')
+  const [mic, setMic] = useState<ReactNode>()
   const [held, setHeld] = useState(false) // push-to-talk key is down: the microphone is on
   const busyRef = useRef(true) // the voice callback needs the current value, not the first render's
   const [furigana, setFurigana] = useState(false)
@@ -181,10 +181,14 @@ function App() {
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
         })
       } catch (e) {
-        return setMic(`Microphone is not available (${(e as Error).message}). Typing still works.`)
+        return setMic(<span className="text-red">Microphone is not available ({(e as Error).message}). Typing still works.</span>)
       }
-      if (!pushToTalk) return setMic('🎤 Listening (headphones only)')
-      setMic(`🎤 Hold ${pushToTalk} to talk (headphones only)`)
+      if (!pushToTalk) return setMic('Listening (headphones only)')
+      setMic(
+        <>
+          Hold <kbd className="rounded border border-b-2 border-line-strong bg-card px-[5px] font-[inherit]">{pushToTalk}</kbd> to talk when the text box isn’t active (headphones only).
+        </>,
+      )
       addEventListener('keydown', (e) => e.code === pushToTalk && !e.repeat && (setHeld(true), vad.start()))
       addEventListener('keyup', (e) => e.code === pushToTalk && (setHeld(false), vad.pause()))
     })
@@ -256,18 +260,42 @@ function App() {
         ))}
         {busy && <p className="text-gray-400">…</p>}
       </div>
-      {held ? (
-        <p className="animate-pulse text-sm font-bold text-red-600">🔴 Listening… release to send</p>
-      ) : (
-        mic && <p className={mic.startsWith('🎤') ? 'text-sm text-gray-500' : 'text-sm text-red-600'}>{mic}</p>
-      )}
-      <input
-        className="rounded border p-2"
-        value={text}
-        onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
-        onKeyDown={(e) => e.key === 'Enter' && send()}
-        placeholder="日本語で入力..."
-      />
+      <footer className="flex flex-col gap-3 border-t border-line bg-paper-2 px-8 pt-3.5 pb-[18px]">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-muted">
+          {held && (
+            <span className="flex items-center gap-1.5 font-semibold text-red">
+              <span className="size-2 rounded-full bg-red motion-safe:animate-pulse" />
+              Listening
+            </span>
+          )}
+          <span className="mr-auto">{mic}</span>
+        </div>
+        <label htmlFor="msg" className="sr-only">
+          Type a message
+        </label>
+        <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5">
+          <input
+            id="msg"
+            lang="ja"
+            className="min-w-0 flex-1 bg-transparent font-jp text-[17px] outline-none"
+            value={text}
+            onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
+            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && send()} // Enter that picks a kanji (IME) must not send
+            placeholder="日本語で入力… (Enter to send)"
+          />
+          <button
+            type="button"
+            aria-label="Send"
+            disabled={!text.trim()}
+            onClick={send}
+            className="flex size-11 flex-none items-center justify-center rounded-full bg-accent text-white disabled:bg-accent-muted"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
+          </button>
+        </div>
+      </footer>
     </div>
   )
 }
