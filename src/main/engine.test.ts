@@ -134,6 +134,21 @@ test("a down model service gives a clear error and no crash", async () => {
   expect(e.transcript[0].text).toMatch(/Ollama/);
 });
 
+test("a model service that answers with an error shows Ollama's own reason, not 'not reachable'", async () => {
+  server = createServer((req, res) => {
+    req.resume().on("end", () => {
+      res.statusCode = 500;
+      res.end(JSON.stringify({ error: "model failed to load" }));
+    });
+  });
+  await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+  const e = new TurnEngine({ ollamaUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, model: "x" });
+  await e.start();
+  expect(e.transcript[0].role).toBe("error");
+  expect(e.transcript[0].text).toMatch(/model failed to load/);
+  expect(e.transcript[0].text).not.toMatch(/not reachable/);
+});
+
 // Fake AivisSpeech: VOICEVOX-style /speakers, /audio_query, /synthesis.
 async function fakeVoice() {
   const calls: string[] = [];
@@ -314,7 +329,7 @@ test("no audio file is written", async () => {
   expect(files()).toEqual(before);
 });
 
-test("silence after a partner line brings an easier question, again and again: the talk never ends by itself", async () => {
+test("silence after a partner line brings one easier question, then the partner waits", async () => {
   const e = new TurnEngine({
     ollamaUrl: await fakeOllama(["こんにちは！しゅみは何ですか？", "スポーツは好き？", "今日は何を食べた？"]),
     model: "x",
@@ -322,13 +337,12 @@ test("silence after a partner line brings an easier question, again and again: t
   });
   await e.start();
   expect(e.transcript).toHaveLength(1);
-  await vi.waitFor(() => expect(e.transcript).toHaveLength(3));
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(2));
+  await new Promise((r) => setTimeout(r, 150));
   expect(e.transcript.map((l) => [l.role, l.text])).toEqual([
     ["partner", "こんにちは！しゅみは何ですか？"],
     ["partner", "スポーツは好き？"],
-    ["partner", "今日は何を食べた？"],
   ]);
-  e.cancelSilence();
 });
 
 test("speech that starts before the silence limit stops the easier question", async () => {

@@ -230,7 +230,7 @@ function App() {
       <input
         className="rounded border p-2"
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
         onKeyDown={(e) => e.key === 'Enter' && send()}
         placeholder="日本語で入力..."
       />

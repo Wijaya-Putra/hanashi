@@ -9,6 +9,8 @@ export type Ruby = { text: string; reading: string }[]
 export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card; translation?: string; ruby?: Ruby }
 
 class VoiceNotFound extends Error {}
+// Ollama answered, but with an error (for example, the model failed to load).
+class OllamaFailed extends Error {}
 
 type Opts = {
   ollamaUrl: string
@@ -268,7 +270,7 @@ export class TurnEngine {
       line.translation = (await this.idleChat([{ role: 'system', content: TRANSLATE }, { role: 'user', content: line.text }])).trim()
       this.changed()
     } catch (e) {
-      this.note(`Ollama is not reachable at ${this.o.ollamaUrl} (${(e as Error).message}). Start Ollama and try again.`)
+      this.note(this.ollamaError(e))
     }
   }
 
@@ -347,8 +349,14 @@ export class TurnEngine {
       signal,
       body: JSON.stringify({ model: this.o.model, stream: false, think: false, options: { num_ctx: 4096 }, format, messages }),
     })
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    if (!r.ok) throw new OllamaFailed(`HTTP ${r.status}: ${((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'no reason given'}`)
     return ((await r.json()) as { message: { content: string } }).message.content
+  }
+
+  private ollamaError(e: unknown) {
+    return e instanceof OllamaFailed
+      ? `Ollama at ${this.o.ollamaUrl} gave an error (${e.message}). Close other programs that use the graphics card and try again.`
+      : `Ollama is not reachable at ${this.o.ollamaUrl} (${(e as Error).message}). Start Ollama and try again.`
   }
 
   // An idle call: a reply stops it, and it runs again after the reply.
@@ -393,14 +401,15 @@ export class TurnEngine {
         .trim()
       this.push({ role: 'partner', text })
       const talkMs = await this.speak(text)
-      // Silence counts from the end of the partner voice. Each easier question arms the timer again: the talk never ends by itself.
+      // Silence counts from the end of the partner voice. One easier question per silence; after it the partner waits for the user.
       this.cancelSilence()
+      if (extra?.content === EASIER) return
       this.silence = setTimeout(() => void this.priority({ role: 'user', content: EASIER }), talkMs + (this.o.silenceMs ?? 8000))
       this.silence.unref?.()
     } catch (e) {
       this.push({
         role: 'error',
-        text: `Ollama is not reachable at ${this.o.ollamaUrl} (${(e as Error).message}). Start Ollama and try again.`,
+        text: this.ollamaError(e),
       })
     }
   }
