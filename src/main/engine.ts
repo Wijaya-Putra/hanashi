@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 export type Card = { fixed: string; note: string; tag: string }
 export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card }
 
@@ -11,6 +14,7 @@ type Opts = {
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order
   silenceMs?: number // silence after the partner stops talking that brings an easier question (default 8000)
+  sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
 }
 
 const SYSTEM =
@@ -19,6 +23,9 @@ const GREET = 'まず、短いあいさつと、やさしい質問を一つだ�
 const EASIER = '（相手は答えられませんでした。前の質問より、もっとやさしくて短い質問を一つだけしてください。）'
 const CORRECT =
   'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
+const SUMMARIZE =
+  'Summarize this Japanese conversation in a few short English sentences: the topics and the facts the learner told. The first message can be the summary so far: keep its content.'
+const SUMMARY_EVERY = 20 // user turns
 const CARD_FORMAT = {
   type: 'object',
   properties: { fixed: { type: 'string' }, note: { type: 'string' }, tag: { type: 'string' } },
@@ -31,7 +38,15 @@ export class TurnEngine {
   private pending: Line[] = [] // user lines that wait for a card
   private cardCall?: AbortController
   private silence?: NodeJS.Timeout
-  constructor(private o: Opts) {}
+  summary = '' // rolling summary of the lines before `summarized`
+  private summarized = 0
+  private file?: string
+  constructor(private o: Opts) {
+    if (o.sessionDir) {
+      mkdirSync(o.sessionDir, { recursive: true })
+      this.file = join(o.sessionDir, `${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+    }
+  }
 
   start() {
     return this.reply([{ role: 'user', content: GREET }])
@@ -47,6 +62,25 @@ export class TurnEngine {
     this.cardCall = undefined
     await this.reply(this.history())
     void this.correct()
+    if (this.transcript.filter((l) => l.role === 'user').length % SUMMARY_EVERY === 0) void this.summarize()
+  }
+
+  // shortcut: the summary call does not yield to a reply like the card call does; fine at one call per 20 turns.
+  private async summarize() {
+    const upTo = this.transcript.length
+    try {
+      const prev = this.summary ? [{ role: 'user', content: this.summary }] : []
+      this.summary = (await this.chat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history()])).trim()
+      this.summarized = upTo
+      this.save()
+    } catch {
+      // No new summary this time. The next one covers these lines too.
+    }
+  }
+
+  // Text only, written after every change, so a crash loses nothing.
+  private save() {
+    if (this.file) writeFileSync(this.file, JSON.stringify({ transcript: this.transcript, summary: this.summary }, null, 2))
   }
 
   // Speech in: 16 kHz mono samples from voice detection. The WAV stays in memory; no audio file is written.
@@ -78,7 +112,12 @@ export class TurnEngine {
 
   private push(l: Line) {
     this.transcript.push(l)
+    this.changed()
+  }
+
+  private changed() {
     this.o.onChange?.([...this.transcript])
+    this.save()
   }
 
   // Draft cards for the waiting user lines, oldest first. The next say() can stop it.
@@ -92,7 +131,7 @@ export class TurnEngine {
         const card = JSON.parse(await this.chat(messages, CARD_FORMAT, ctl.signal)) as Card
         if (!card.fixed || !card.note || !card.tag) throw new Error('incomplete card')
         line.card = card
-        this.o.onChange?.([...this.transcript])
+        this.changed()
       } catch {
         if (ctl.signal.aborted) return // the line stays in pending for the next run
         // Otherwise no card for this line. A down Ollama already shows as an error line from the reply.
@@ -112,10 +151,13 @@ export class TurnEngine {
     return ((await r.json()) as { message: { content: string } }).message.content
   }
 
+  // The rolling summary stands in for the lines it covers, so long talks fit the context.
   private history() {
-    return this.transcript
+    const summary = this.summary ? [{ role: 'system', content: `Conversation so far: ${this.summary}` }] : []
+    return summary.concat(this.transcript
+      .slice(this.summarized)
       .filter((l) => l.role !== 'error')
-      .map((l) => ({ role: l.role === 'user' ? 'user' : 'assistant', content: l.text }))
+      .map((l) => ({ role: l.role === 'user' ? 'user' : 'assistant', content: l.text })))
   }
 
   private async reply(messages: { role: string; content: string }[]) {

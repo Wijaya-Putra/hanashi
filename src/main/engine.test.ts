@@ -1,9 +1,10 @@
 import { createServer, Server } from "node:http";
 import { AddressInfo } from "node:net";
-import { readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { Card, TurnEngine } from "./engine";
+import { Card, Line, TurnEngine } from "./engine";
 
 let server: Server | undefined;
 afterEach(() => server?.close());
@@ -260,6 +261,35 @@ test("a down speech service shows a clear error and no crash", async () => {
   await e.hear(new Float32Array(1600));
   expect(e.transcript.map((l) => l.role)).toEqual(["partner", "error"]);
   expect(e.transcript[1].text).toMatch(/whisper/i);
+});
+
+const sessionFile = (dir: string) => {
+  const files = readdirSync(dir);
+  expect(files).toHaveLength(1);
+  return JSON.parse(readFileSync(join(dir, files[0]), "utf-8"));
+};
+
+test("the session file is saved after every turn, as text only", async () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), "hanashi-"));
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "そう。", "いいね。"]), model: "x", sessionDir });
+  await e.start();
+  expect(sessionFile(sessionDir).transcript.map((l: Line) => l.text)).toEqual(["こんにちは！"]);
+  await e.say("うん。");
+  expect(sessionFile(sessionDir).transcript.map((l: Line) => l.text)).toEqual(["こんにちは！", "うん。", "そう。"]);
+  await e.say("はい。");
+  expect(sessionFile(sessionDir).transcript).toHaveLength(5);
+  expect(readdirSync(sessionDir).every((f) => f.endsWith(".json"))).toBe(true);
+});
+
+test("a rolling summary appears in the session file at turn 20", async () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), "hanashi-"));
+  const replies = ["こんにちは！", ...Array.from({ length: 20 }, (_, i) => `答え${i + 1}`), "SUMMARY"];
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(replies), model: "x", sessionDir });
+  await e.start();
+  for (let i = 1; i < 20; i++) await e.say(`文${i}`);
+  expect(sessionFile(sessionDir).summary).toBe("");
+  await e.say("文20");
+  await vi.waitFor(() => expect(sessionFile(sessionDir).summary).toBe("SUMMARY"));
 });
 
 test("no audio file is written", async () => {
