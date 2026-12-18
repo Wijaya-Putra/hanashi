@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
-
-type Line = { role: 'partner' | 'user' | 'error'; text: string }
+import type { Line } from '../main/engine'
 const api = (window as unknown as {
   hanashi: {
     start(): Promise<void>
@@ -87,9 +86,23 @@ function App() {
     <div className="flex h-screen flex-col gap-2 p-4">
       <div className="flex-1 space-y-2 overflow-y-auto">
         {lines.map((l, i) => (
-          <p key={i} className={l.role === 'user' ? 'text-right' : l.role === 'error' ? 'text-red-600' : ''}>
-            {l.text}
-          </p>
+          <div key={i}>
+            <p className={l.role === 'user' ? 'text-right' : l.role === 'error' ? 'text-red-600' : ''}>{l.text}</p>
+            {l.card && (
+              <div className="ml-auto mt-1 max-w-md rounded border border-dashed bg-gray-50 p-2 text-sm">
+                <p className="text-xs uppercase text-gray-400">Draft · {l.card.tag}</p>
+                {l.card.tag === 'OK' ? (
+                  <p className="text-green-700">✓ {l.text}</p>
+                ) : (
+                  <>
+                    <p className="text-gray-500 line-through">{l.text}</p>
+                    <p className="text-green-700">{l.card.fixed}</p>
+                  </>
+                )}
+                <p className="text-gray-600">{l.card.note}</p>
+              </div>
+            )}
+          </div>
         ))}
         {busy && <p className="text-gray-400">…</p>}
       </div>

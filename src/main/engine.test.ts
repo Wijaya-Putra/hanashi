@@ -2,22 +2,36 @@ import { createServer, Server } from "node:http";
 import { AddressInfo } from "node:net";
 import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { afterEach, expect, test } from "vitest";
-import { TurnEngine } from "./engine";
+import { afterEach, expect, test, vi } from "vitest";
+import { Card, TurnEngine } from "./engine";
 
 let server: Server | undefined;
 afterEach(() => server?.close());
 
-// Fake Ollama: replies with a canned line per call.
-async function fakeOllama(replies: string[]) {
+const OK: Card = { fixed: "", note: "No mistake.", tag: "OK" };
+
+// Fake Ollama: a canned line per reply call. A card call (it asks for a JSON format) gets card(sentence) after cardMs.
+// Like Ollama with one parallel request, it serves one request at a time; a request the client drops frees the slot.
+async function fakeOllama(
+  replies: string[],
+  card: (sentence: string) => Card = (s) => ({ ...OK, fixed: s }),
+  cardMs = 0,
+) {
   let n = 0;
+  let slot = Promise.resolve();
   server = createServer((req, res) => {
-    req.resume().on("end", () => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c)).on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString());
       res.setHeader("content-type", "application/json");
-      res.end(
-        JSON.stringify({
-          message: { role: "assistant", content: replies[n++] },
-        }),
+      const answer = (content: string) => res.end(JSON.stringify({ message: { role: "assistant", content } }));
+      slot = slot.then(
+        () =>
+          new Promise<void>((done) => {
+            res.on("close", done);
+            if (!body.format) return answer(replies[n++]);
+            setTimeout(() => answer(JSON.stringify(card(body.messages.at(-1).content))), cardMs);
+          }),
       );
     });
   });
@@ -48,6 +62,56 @@ test("a typed line gets a reply in the transcript", async () => {
     ["user", "東京に住んでいます。"],
     ["partner", "いいですね。どこですか？"],
   ]);
+});
+
+test("each user line gets a draft card: the sentence, the fixed sentence, one English note, a grammar tag", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "そうですか。"], () => ({
+      fixed: "昨日は学校に行きました。",
+      note: "Use the past form for yesterday.",
+      tag: "past tense",
+    })),
+    model: "x",
+  });
+  await e.start();
+  await e.say("昨日は学校に行きます。");
+  await vi.waitFor(() => expect(e.transcript[1].card).toBeDefined());
+  expect(e.transcript[1]).toEqual({
+    role: "user",
+    text: "昨日は学校に行きます。",
+    card: { fixed: "昨日は学校に行きました。", note: "Use the past form for yesterday.", tag: "past tense" },
+  });
+  expect(e.transcript.map((l) => l.role)).toEqual(["partner", "user", "partner"]);
+});
+
+test("a card never delays the partner reply: the next line goes first, the card comes after", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "そう。", "いいね。"], (s) => ({ ...OK, fixed: s }), 500),
+    model: "x",
+  });
+  await e.start();
+  await e.say("うん、元気。");
+  expect(e.transcript[1].card).toBeUndefined(); // say() returned before the card
+  const t = Date.now();
+  await e.say("今日は暑いね。");
+  expect(Date.now() - t).toBeLessThan(250);
+  expect(e.transcript[4].text).toBe("いいね。");
+  await vi.waitFor(() => expect(e.transcript[3].card).toBeDefined(), { timeout: 2000 });
+  expect(e.transcript[1].card?.fixed).toBe("うん、元気。");
+});
+
+test("an incomplete card from the model shows no card and does not stop later cards", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "そう。", "いいね。"], (s) =>
+      s === "あ" ? ({ fixed: "あ" } as Card) : { ...OK, fixed: s },
+    ),
+    model: "x",
+  });
+  await e.start();
+  await e.say("あ");
+  await e.say("はい。");
+  await vi.waitFor(() => expect(e.transcript[3].card).toBeDefined());
+  expect(e.transcript[1].card).toBeUndefined();
 });
 
 test("a down model service gives a clear error and no crash", async () => {

@@ -1,4 +1,5 @@
-export type Line = { role: 'partner' | 'user' | 'error'; text: string }
+export type Card = { fixed: string; note: string; tag: string }
+export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card }
 
 class VoiceNotFound extends Error {}
 
@@ -14,10 +15,19 @@ type Opts = {
 const SYSTEM =
   'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。絵文字とマークダウンは使わないでください。'
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
+const CORRECT =
+  'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
+const CARD_FORMAT = {
+  type: 'object',
+  properties: { fixed: { type: 'string' }, note: { type: 'string' }, tag: { type: 'string' } },
+  required: ['fixed', 'note', 'tag'],
+}
 
 // Headless turn engine. Text in, transcript out. Model service errors become transcript lines.
 export class TurnEngine {
   transcript: Line[] = []
+  private pending: Line[] = [] // user lines that wait for a card
+  private cardCall?: AbortController
   constructor(private o: Opts) {}
 
   start() {
@@ -25,8 +35,14 @@ export class TurnEngine {
   }
 
   async say(text: string) {
-    this.push({ role: 'user', text })
+    const line: Line = { role: 'user', text }
+    this.push(line)
+    this.pending.push(line)
+    // The reply goes first. Ollama runs one request at a time, so a running card call stops and runs again later.
+    this.cardCall?.abort()
+    this.cardCall = undefined
     await this.reply(this.history())
+    void this.correct()
   }
 
   // Speech in: 16 kHz mono samples from voice detection. The WAV stays in memory; no audio file is written.
@@ -56,6 +72,37 @@ export class TurnEngine {
     this.o.onChange?.([...this.transcript])
   }
 
+  // Draft cards for the waiting user lines, oldest first. The next say() can stop it.
+  private async correct() {
+    if (this.cardCall) return
+    const ctl = (this.cardCall = new AbortController())
+    while (this.pending.length && !ctl.signal.aborted) {
+      const line = this.pending[0]
+      try {
+        const messages = [{ role: 'system', content: CORRECT }, { role: 'user', content: line.text }]
+        const card = JSON.parse(await this.chat(messages, CARD_FORMAT, ctl.signal)) as Card
+        if (!card.fixed || !card.note || !card.tag) throw new Error('incomplete card')
+        line.card = card
+        this.o.onChange?.([...this.transcript])
+      } catch {
+        if (ctl.signal.aborted) return // the line stays in pending for the next run
+        // Otherwise no card for this line. A down Ollama already shows as an error line from the reply.
+      }
+      this.pending.shift()
+    }
+    if (this.cardCall === ctl) this.cardCall = undefined
+  }
+
+  private async chat(messages: { role: string; content: string }[], format?: object, signal?: AbortSignal) {
+    const r = await fetch(`${this.o.ollamaUrl}/api/chat`, {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ model: this.o.model, stream: false, think: false, options: { num_ctx: 4096 }, format, messages }),
+    })
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    return ((await r.json()) as { message: { content: string } }).message.content
+  }
+
   private history() {
     return this.transcript
       .filter((l) => l.role !== 'error')
@@ -64,18 +111,7 @@ export class TurnEngine {
 
   private async reply(messages: { role: string; content: string }[]) {
     try {
-      const r = await fetch(`${this.o.ollamaUrl}/api/chat`, {
-        method: 'POST',
-        body: JSON.stringify({
-          model: this.o.model,
-          stream: false,
-          think: false,
-          options: { num_ctx: 4096 },
-          messages: [{ role: 'system', content: SYSTEM }, ...messages],
-        }),
-      })
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      const text = ((await r.json()) as { message: { content: string } }).message.content
+      const text = (await this.chat([{ role: 'system', content: SYSTEM }, ...messages]))
         .replace(/\p{Extended_Pictographic}|\uFE0F|[*#`]/gu, '') // emoji and markdown would be read aloud
         .trim()
       this.push({ role: 'partner', text })
