@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
@@ -65,12 +65,43 @@ function FactText({ f, onEdit }: { f: Fact; onEdit?: () => void }) {
   )
 }
 
-function Memory({ facts, close }: { facts: Fact[]; close: () => void }) {
+// Buttons, not links: the app has no routing.
+function Sidebar({ memory, go }: { memory: boolean; go: (memory: boolean) => void }) {
+  const link = (active: boolean) =>
+    `flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2.5 text-left hover:text-red ${active ? 'bg-nav-active font-semibold' : ''}`
   return (
-    <div className="flex h-screen flex-col gap-2 p-4">
-      <button className="self-end text-sm text-blue-600" onClick={close}>
-        Back to talk
-      </button>
+    <aside className="flex w-[232px] flex-none flex-col gap-7 border-r border-line px-[22px] py-7">
+      <div className="flex items-center gap-2.5 font-mincho text-[20px]">
+        <div className="flex size-9 items-center justify-center rounded-lg bg-ink text-paper">話</div>
+        <div className="tracking-[0.02em]">Hanashi</div>
+      </div>
+      <nav aria-label="Main" className="flex flex-col gap-1">
+        <button className={link(!memory)} aria-current={!memory ? 'page' : undefined} onClick={() => go(false)}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z" />
+            <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+          </svg>
+          Talk
+        </button>
+        <button className={link(memory)} aria-current={memory ? 'page' : undefined} onClick={() => go(true)}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M4 5h16v14H4z" />
+            <path d="M8 9h8M8 13h5" />
+          </svg>
+          Memory
+        </button>
+      </nav>
+      <div className="mt-auto flex items-center gap-2 text-[12px] leading-normal text-muted">
+        <span className="size-2 rounded-full bg-green" />
+        All local · no audio saved
+      </div>
+    </aside>
+  )
+}
+
+function Memory({ facts }: { facts: Fact[] }) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-2 p-4">
       <h1 className="font-bold">Memory ({facts.length} facts)</h1>
       <ul className="flex-1 space-y-2 overflow-y-auto">
         {facts.map((f) => (
@@ -166,15 +197,18 @@ function App() {
     turn(() => api.say(t))
   }
 
-  if (memory) return <Memory facts={facts} close={() => setMemory(false)} />
+  const shell = (screen: ReactNode) => (
+    <div className="flex h-screen bg-paper font-sans text-[14px] text-ink">
+      <Sidebar memory={memory} go={setMemory} />
+      {screen}
+    </div>
+  )
+  if (memory) return shell(<Memory facts={facts} />)
   const dismiss = (f: Fact) => setNotices((n) => n.filter((x) => x !== f))
 
-  return (
-    <div className="flex h-screen flex-col gap-2 p-4">
+  return shell(
+    <div className="flex min-w-0 flex-1 flex-col gap-2 p-4">
       <div className="flex justify-end gap-4 text-sm text-gray-500">
-        <button className="text-blue-600" onClick={() => setMemory(true)}>
-          Memory
-        </button>
         <label>
           <input type="checkbox" checked={furigana} onChange={(e) => setFurigana(e.target.checked)} /> Furigana
         </label>

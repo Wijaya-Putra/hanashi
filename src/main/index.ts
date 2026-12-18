@@ -50,8 +50,9 @@ app.on('before-quit', (e) => {
 
 app.whenReady().then(() => {
   const win = new BrowserWindow({
-    width: 800,
-    height: 700,
+    width: 1280,
+    height: 820,
+    minWidth: 900,
     webPreferences: { preload: join(__dirname, '../preload/index.js') },
   })
   const settings = loadSettings()

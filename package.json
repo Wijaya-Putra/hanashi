@@ -24,6 +24,9 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/shippori-mincho": "^5.3.1",
+    "@fontsource/zen-kaku-gothic-new": "^5.3.2",
     "@ricky0123/vad-web": "^0.0.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

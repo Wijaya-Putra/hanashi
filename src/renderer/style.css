@@ -1,1 +1,35 @@
 @import 'tailwindcss';
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/zen-kaku-gothic-new/400.css';
+@import '@fontsource/zen-kaku-gothic-new/500.css';
+@import '@fontsource/zen-kaku-gothic-new/700.css';
+@import '@fontsource/shippori-mincho/600.css';
+
+@theme {
+  --color-paper: #F6F4EF;
+  --color-paper-2: #FBFAF7;
+  --color-line-soft: #EFEBE3;
+  --color-nav-active: #EBE6DC;
+  --color-line: #E4DFD5;
+  --color-line-strong: #D6D0C4;
+  --color-switch-off: #C9C2B5;
+  --color-dashed: #A8A194;
+  --color-accent-muted: #A8B3C2;
+  --color-card: #FFFFFF;
+  --color-ink: #1C1B19;
+  --color-ink-2: #45423C;
+  --color-muted: #6B675F;
+  --color-accent: #2F4A6B;
+  --color-accent-rt: #C9D3E0;
+  --color-red: #B5392A;
+  --color-red-ink: #8E2B1F;
+  --color-red-soft: #F7E3DF;
+  --color-red-line: #E8C4BD;
+  --color-green: #3F7A55;
+
+  --font-sans: "Inter", "Zen Kaku Gothic New", sans-serif;
+  --font-jp: "Zen Kaku Gothic New", sans-serif;
+  --font-mincho: "Shippori Mincho", serif;
+}
