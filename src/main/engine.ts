@@ -207,7 +207,8 @@ export class TurnEngine {
 
   // Memory screen and notice: facts are found by their id, so a merge or delete in between cannot hit the wrong fact.
   editFact(id: string, to: string) {
-    if (to.trim()) this.setFacts(this.facts.map((f) => (f.id === id ? { ...f, text: to.trim() } : f)))
+    const text = to.trim()
+    if (text && !this.facts.some((f) => f.id === id && f.text === text)) this.setFacts(this.facts.map((f) => (f.id === id ? { ...f, text } : f)))
   }
 
   deleteFact(id: string) {

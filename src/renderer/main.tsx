@@ -47,34 +47,20 @@ const icon = (d: string) => (
   </svg>
 )
 
-// Edit turns the fact line into a text box: Enter saves, Escape keeps the old line. (Electron has no window.prompt.)
+// Edit opens a modal <dialog>: showModal() keeps focus inside and closes on Escape. (Electron has no window.prompt.)
 function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
-  const [draft, setDraft] = useState<string>()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [draft, setDraft] = useState('')
   const left = CONFIRM_SESSIONS - f.sessions
   const iconButton = 'flex size-10 items-center justify-center rounded-lg hover:bg-paper'
+  const pill = 'inline-flex min-h-11 items-center justify-center rounded-[22px] text-sm'
+  const close = () => dialog.current?.close()
   return (
     <article className="flex items-start gap-3.5 rounded-xl border border-line bg-card px-4 py-3.5">
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2">
           {isNew && <span className="rounded-[10px] bg-red px-2 py-0.5 text-[11px] font-semibold tracking-[0.06em] text-white">NEW</span>}
-          {draft === undefined ? (
-            <span className="text-[15px] font-medium">{f.text}</span>
-          ) : (
-            <input
-              autoFocus
-              aria-label="Fact"
-              className="min-w-0 flex-1 rounded-[10px] border-2 border-accent px-3 text-[15px]"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onBlur={() => setDraft(undefined)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setDraft(undefined)
-                if (e.key !== 'Enter') return
-                if (draft.trim() && draft !== f.text) void api.editFact(f.id, draft)
-                setDraft(undefined)
-              }}
-            />
-          )}
+          <span className="text-[15px] font-medium">{f.text}</span>
           {left > 0 && (
             <span className="rounded px-[7px] py-0.5 text-[11px] font-semibold text-red-ink bg-red-soft">
               Unconfirmed · {left} {left === 1 ? 'session' : 'sessions'} left
@@ -84,13 +70,72 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
         <div lang="ja" className="font-jp text-[13px] text-muted">「{f.quote}」</div>
       </div>
       <div className="flex gap-0.5">
-        <button type="button" aria-label="Edit fact" className={`${iconButton} text-ink-2`} onClick={() => setDraft(f.text)}>
+        <button type="button" aria-label="Edit fact" className={`${iconButton} text-ink-2`} onClick={() => {
+            setDraft(f.text)
+            dialog.current?.showModal()
+          }}
+        >
           {icon('M4 20h4L19 9l-4-4L4 16z')}
         </button>
         <button type="button" aria-label="Delete fact" className={`${iconButton} text-red-ink`} onClick={() => api.deleteFact(f.id)}>
           {icon('M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13')}
         </button>
       </div>
+      <dialog
+        ref={dialog}
+        aria-labelledby={`edit-${f.id}`}
+        className="m-auto w-full max-w-[520px] rounded-[18px] bg-card px-7 py-[26px] text-ink shadow-[0_20px_60px_rgba(28,27,25,0.25)] backdrop:bg-[rgba(28,27,25,0.45)]"
+      >
+        <form
+          className="flex flex-col gap-[18px]"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void api.editFact(f.id, draft) // the engine ignores an empty or unchanged text
+            close()
+          }}
+        >
+          <div className="flex items-start gap-3">
+            <h2 id={`edit-${f.id}`} className="mr-auto text-xl font-semibold">Edit fact</h2>
+            <button type="button" aria-label="Close" className="-mt-2 -mr-2.5 flex size-10 items-center justify-center text-muted" onClick={close}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+          </div>
+          <div className="flex flex-col gap-2">
+            <label htmlFor={`fact-${f.id}`} className="text-[13px] font-semibold">Fact</label>
+            <input
+              id={`fact-${f.id}`}
+              className="min-h-[46px] rounded-[10px] border-2 border-accent px-3.5 text-[15px]"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            <span className="text-xs text-muted">One short line in English. The partner reads this before every talk.</span>
+          </div>
+          <div className="flex flex-col gap-1.5 rounded-xl bg-paper px-3.5 py-3">
+            <span className="text-xs text-muted">Where it came from</span>
+            <span lang="ja" className="font-jp text-base">「{f.quote}」</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 border-t border-line-soft pt-1.5">
+            <button
+              type="button"
+              className={`${pill} mr-auto px-3 text-red-ink`}
+              onClick={() => {
+                void api.deleteFact(f.id)
+                close()
+              }}
+            >
+              Delete fact
+            </button>
+            <button type="button" className={`${pill} border border-line-strong px-5`} onClick={close}>
+              Cancel
+            </button>
+            <button type="submit" className={`${pill} bg-ink px-5 font-semibold text-paper`}>
+              Save
+            </button>
+          </div>
+        </form>
+      </dialog>
     </article>
   )
 }
