@@ -506,3 +506,29 @@ test("a broken profile file shows a clear error and is never overwritten", async
   expect(e.transcript[0].text).toMatch(/profile\.json/);
   expect(readFileSync(profileFile, "utf-8")).toBe("{broken");
 });
+
+test("each new fact comes as a notice; Undo removes it from the profile file", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const notices: string[] = [];
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "いいね。"], memoryCard(() => [{ text: "Lives in Osaka.", quote: "大阪に住んでいます。" }, { text: "Has a cat.", quote: "猫がいます。" }])),
+    model: "x",
+    profileFile,
+    onFacts: (_facts, added) => notices.push(...added.map((f) => f.text)),
+  });
+  await e.start();
+  await e.say("大阪に住んでいます。猫がいます。");
+  await e.close();
+  expect(notices).toEqual(["Lives in Osaka.", "Has a cat."]);
+  e.deleteFact("Has a cat.");
+  expect(profile(profileFile).facts.map((f: { text: string }) => f.text)).toEqual(["Lives in Osaka."]);
+});
+
+test("edit and delete on the memory screen change the profile file", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  writeFileSync(profileFile, JSON.stringify({ facts: [{ text: "Lives in Osaka.", quote: "大阪", sessions: 5 }, { text: "Has a dog.", quote: "犬", sessions: 1 }] }));
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([]), model: "x", profileFile });
+  e.editFact("Lives in Osaka.", "Lives in Kyoto.");
+  e.deleteFact("Has a dog.");
+  expect(profile(profileFile).facts).toEqual([{ text: "Lives in Kyoto.", quote: "大阪", sessions: 6 }]);
+});

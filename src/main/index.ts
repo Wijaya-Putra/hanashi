@@ -62,6 +62,7 @@ app.whenReady().then(() => {
     whisperUrl: 'http://127.0.0.1:8080',
     onChange: (t) => win.webContents.send('transcript', t),
     onAudio: (wav) => win.webContents.send('audio', wav),
+    onFacts: (facts, added) => win.webContents.send('facts', facts, added),
     sessionDir: join(app.getPath('userData'), 'sessions'),
     profileFile: join(app.getPath('userData'), 'profile.json'),
     mistakeBank: join(app.getPath('userData'), 'mistakes.json'),
@@ -85,6 +86,9 @@ app.whenReady().then(() => {
   ipcMain.handle('translate', (_e, i: number) => engine.translate(i))
   ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
   ipcMain.handle('settings', () => settings)
+  ipcMain.handle('facts', () => engine.facts)
+  ipcMain.handle('editFact', (_e, text: string, to: string) => engine.editFact(text, to))
+  ipcMain.handle('deleteFact', (_e, text: string) => engine.deleteFact(text))
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 })
