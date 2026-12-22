@@ -39,11 +39,13 @@ const api = (window as unknown as {
     session(): Promise<SessionState>
     onSession(cb: (state: SessionState) => void): void
     onStopAudio(cb: () => void): void
+    onWriting(cb: (on: boolean) => void): void
     say(t: string): Promise<void>
     hear(samples: Float32Array): Promise<void>
     ready(): Promise<void>
     mute(on: boolean): Promise<void>
     cancelSilence(): Promise<void>
+    resumeSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
     settings(): Promise<TalkSettings>
@@ -287,6 +289,7 @@ function App() {
   const [screen, setScreen] = useState<Screen>('talk')
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
+  const draft = useRef(false) // the text box has text
   const [busy, setBusy] = useState(false)
   const [session, setSession] = useState<SessionState>('off')
   const [starting, setStarting] = useState(false) // Start is pressed, but the services are not ready yet
@@ -294,6 +297,7 @@ function App() {
   const [micOpen, setMicOpen] = useState(false)
   const [micError, setMicError] = useState('')
   const [muted, setMuted] = useState(false)
+  const [writing, setWriting] = useState(false) // the model writes a partner line
   const [speaking, setSpeaking] = useState(false) // a partner sound plays
   const [mood, setMood] = useState<Mood>() // of the partner sound that plays
   const [avatar, setAvatar] = useState<Avatar>()
@@ -326,6 +330,11 @@ function App() {
       busyRef.current = false
       setBusy(false)
     }
+  }
+
+  // No check-in while the text box has a draft (a slow typist); without one, the silence counts again.
+  function holdSilence() {
+    void (draft.current ? api.cancelSilence() : api.resumeSilence())
   }
 
   useEffect(() => {
@@ -373,6 +382,7 @@ function App() {
     void api.ready().then(() => setReady(true))
     api.onSession(follow)
     api.onStopAudio(stopAudio)
+    api.onWriting(setWriting)
     api.onTranscript(setLines)
     api.onAudio(speak)
     api.session().then(follow)
@@ -407,7 +417,11 @@ function App() {
           resumeStream: openMic,
           startOnLoad: false,
           onSpeechStart: () => void api.cancelSilence(), // a long answer must not get a check-in in the middle
-          onSpeechEnd: (samples) => void (micSwitch.takesSpeech() && turn(() => api.hear(samples))),
+          onVADMisfire: holdSilence, // only a noise
+          onSpeechEnd: (samples) => {
+            if (!micSwitch.takesSpeech() || busyRef.current) return holdSilence() // this speech is dropped
+            void turn(() => api.hear(samples)).then(() => draft.current && holdSilence())
+          },
         })
         vad = loaded
         vad.setOptions(turnEnd)
@@ -442,6 +456,7 @@ function App() {
     const t = text.trim()
     if (!t || busy) return
     setText('')
+    draft.current = false
     turn(() => api.say(t))
   }
 
@@ -461,9 +476,11 @@ function App() {
     ? 'speaking'
     : !ready || starting
       ? 'waking'
-      : session === 'on'
-        ? busy ? 'thinking' : muted ? 'muted' : 'listening'
-        : undefined
+      : writing
+        ? 'thinking'
+        : session === 'on'
+          ? busy ? 'thinking' : muted ? 'muted' : 'listening'
+          : undefined
   if (screen === 'settings') return shell(<SettingsScreen play={(wav) => enqueue(wav)} />)
   if (screen === 'memory') return shell(<Memory facts={facts} partnerFacts={partnerFacts} newFactIds={newFactIds} />)
 
@@ -597,7 +614,7 @@ function App() {
             lang="ja"
             className="h-auto min-w-0 flex-1 border-0 px-0 font-jp text-[17px] shadow-none focus-visible:ring-0 md:text-[17px]"
             value={text}
-            onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get a check-in
+            onChange={(e) => (setText(e.target.value), (draft.current = !!e.target.value.trim()), holdSilence())}
             onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && send()} // Enter that picks a kanji (IME) must not send
             placeholder="日本語で入力… (Enter to send)"
           />

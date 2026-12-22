@@ -651,6 +651,126 @@ test("unmute while the partner makes a reply brings no check-in on top of it", a
   expect(asked()).toHaveLength(2);
 });
 
+test("noise or a deleted draft starts the silence timer again at the same step", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？", "ねこは元気？", "never"]), model: "x", silenceMs: 100 });
+  await e.start();
+  e.cancelSilence();
+  await new Promise((r) => setTimeout(r, 200));
+  expect(asked()).toHaveLength(1);
+  e.resumeSilence(); // no line came of it
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(2), { interval: 5 });
+  expect(asked()[1]).toMatch(/まだいる/);
+  e.cancelSilence();
+  e.resumeSilence();
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(3), { interval: 5 });
+  expect(asked()[2]).toMatch(/新しい話題/);
+  e.cancelSilence();
+  e.resumeSilence();
+  await new Promise((r) => setTimeout(r, 200));
+  expect(e.transcript).toHaveLength(3); // after the new topic the partner still waits
+});
+
+test("speech without words, or speech that cannot be recognized, starts the silence timer again", async () => {
+  const whisper = await fakeWhisper("  ");
+  const opts = { model: "x", silenceMs: 100 };
+  const e = new TurnEngine({ ...opts, ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？"]), whisperUrl: whisper.url });
+  await e.start();
+  e.cancelSilence();
+  await e.hear(new Float32Array(1600));
+  await vi.waitFor(() => expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！", "まだいる？"]));
+  e.cancelSilence();
+  whisper.close();
+  server!.close();
+  const down = new TurnEngine({ ...opts, ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？"]), whisperUrl: "http://127.0.0.1:1" });
+  await down.start();
+  down.cancelSilence();
+  await down.hear(new Float32Array(1600));
+  await vi.waitFor(() => expect(down.transcript.map((l) => l.role)).toEqual(["partner", "error", "partner"]));
+  down.cancelSilence();
+});
+
+test("a draft that the learner starts during a reply holds the check-in back until it is deleted", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "いいね。", "まだいる？"], undefined, (b) => (b.messages.at(-1)!.content === "元気。" ? 100 : 0)), model: "x", silenceMs: 50 });
+  await e.start();
+  const said = e.say("元気。");
+  e.cancelSilence();
+  await said;
+  await new Promise((r) => setTimeout(r, 150));
+  expect(e.transcript).toHaveLength(3);
+  e.resumeSilence();
+  await vi.waitFor(() => expect(e.transcript.at(-1)!.text).toBe("まだいる？"));
+  e.cancelSilence();
+});
+
+test.each([
+  ["mute", (e: TurnEngine) => e.mute(true), (e: TurnEngine) => e.mute(false)],
+  ["speech or typing", (e: TurnEngine) => e.cancelSilence(), (e: TurnEngine) => e.resumeSilence()],
+])("%s stops a check-in that the model still writes; the same check-in comes after a new silence", async (_, stop, go) => {
+  const voice = await fakeVoice((text) => text);
+  const heard: string[] = [];
+  let model: ServerResponse | undefined;
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", (res) => (model = res).write(streamed("まだ")), "いる？"]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+    silenceMs: 100,
+    onAudio: (w) => heard.push(Buffer.from(w).toString()),
+  });
+  await e.start();
+  await vi.waitFor(() => expect(model).toBeDefined(), { interval: 5 });
+  stop(e);
+  await vi.waitFor(() => expect(model!.closed).toBe(true));
+  await new Promise((r) => setTimeout(r, 200));
+  expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！"]);
+  expect(asked()).toHaveLength(2);
+  go(e);
+  await vi.waitFor(() => expect(heard).toEqual(["こんにちは！", "いる？"]), { interval: 5 }); // never "まだ"
+  e.cancelSilence();
+  voice.close();
+  expect(asked()[2]).toBe(asked()[1]);
+});
+
+test("a check-in that the learner already hears goes on to its end", async () => {
+  let model: ServerResponse | undefined;
+  const { e, heard, close } = await reactingTalk([(res) => (model = res).write(streamed("まだいる？"))], { silenceMs: 50 });
+  await vi.waitFor(() => expect(heard).toEqual(["まだいる？"]));
+  e.mute(true);
+  model!.end(streamed("難しかった？") + DONE);
+  await vi.waitFor(() => expect(heard).toEqual(["まだいる？", "難しかった？"]));
+  close();
+  expect(e.transcript.at(-1)!.text).toBe("まだいる？難しかった？");
+});
+
+test("mute and new speech never stop a reply to the learner", async () => {
+  let model: ServerResponse | undefined;
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", (res) => (model = res)]), model: "x", silenceMs: 1000 });
+  await e.start();
+  const said = e.say("元気。");
+  await vi.waitFor(() => expect(model).toBeDefined());
+  e.cancelSilence();
+  e.mute(true);
+  model!.end(streamed("いいね。") + DONE);
+  await said;
+  expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！", "元気。", "いいね。"]);
+});
+
+test("the window hears when the partner writes: each reply, the check-in and the goodbye, but not the save after it", async () => {
+  const events: string[] = [];
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？", "またね！", "SUMMARY"]),
+    model: "x",
+    sessionDir: tmp(),
+    silenceMs: 50,
+    onWriting: (on) => events.push(on ? "writing" : "done"),
+    onChange: (t) => events.push(t.at(-1)!.text),
+    onSession: (s) => events.push(s),
+  });
+  await e.start();
+  await vi.waitFor(() => expect(events.filter((x) => x === "done")).toHaveLength(2), { interval: 5 });
+  await e.end();
+  expect(events).toEqual(["on", "writing", "こんにちは！", "done", "writing", "まだいる？", "done", "ending", "writing", "またね！", "done", "off"]);
+});
+
 test("speech that arrives while the learner is muted is not part of the talk", async () => {
   const whisper = await fakeWhisper("ひみつ。");
   const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "never"]), model: "x", whisperUrl: whisper.url });
@@ -697,6 +817,18 @@ test("the partner prompt asks for the tone of a friend", async () => {
   expect(prompt).not.toContain("もっと詳しく聞いて");
   expect(prompt).toMatch(/短い答えが二回続いたら.*覚えていること.*新しい話題/);
   expect(prompt).toMatch(/生活や気分.*日本語の勉強.*聞かないで/);
+});
+
+test("two short answers in a row bring a new topic for one turn; a long line or one short answer does not", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", ...Array(8).fill("そう。")]), model: "x" });
+  await e.start();
+  const says = ["はい。", "昨日は友だちとラーメンを食べたよ。", "うん。", "そうです。", "はい。", "元気？", "うん。", "うーん…"];
+  for (const text of says) await e.say(text);
+  const changes = asked().slice(1).map((m) => /短い答えが二回.*新しい話題/s.test(m));
+  expect(changes).toEqual([false, false, false, true, false, false, false, true]); // a short question is not a short answer
+  const { messages } = requests.filter((r) => r.stream)[4];
+  expect(messages.at(-2)).toEqual({ role: "user", content: "そうです。" });
+  expect(e.transcript.map((l) => l.text).join("")).not.toMatch(/話題/);
 });
 
 test("the draft card prompt says that casual forms are not mistakes", async () => {
@@ -1024,12 +1156,12 @@ test("noise, a typed line, the greeting and the check-in bring no reaction", asy
 
 test("reactions stay out of the transcript, the session file and the messages to the model", async () => {
   const sessionDir = tmp();
-  const { e, heard, close, hear } = await reactingTalk(["そう。", "いいね。"], { sessionDir });
+  const { e, heard, close, hear } = await reactingTalk(["そう。", "いいね。"], { sessionDir, recognized: "今日は元気です。" });
   await hear();
   await hear();
   close();
   expect(heard).toHaveLength(4);
-  const talk = ["こんにちは！", "元気です。", "そう。", "元気です。", "いいね。"];
+  const talk = ["こんにちは！", "今日は元気です。", "そう。", "今日は元気です。", "いいね。"];
   expect(e.transcript.map((l) => l.text)).toEqual(talk);
   expect(sessionFile(sessionDir).transcript.map((l: Line) => l.text)).toEqual(talk);
   const lastReply = requests.filter((r) => r.stream).at(-1)!;
@@ -1603,6 +1735,74 @@ test("partner facts of a second session come from its first line on", async () =
   expect(read).toEqual(["やあ！\n犬がいるよ。\nまたね！", "また来たね！\n猫もいるよ。\nじゃあね！"]);
 });
 
+test.each([
+  ["the next session", false],
+  ["the next session after a restart", true],
+])("lines whose extraction did not finish at End are tried again in %s, once", async (_, restart) => {
+  const profileFile = join(tmp(), "profile.json");
+  let fail = true;
+  const read: string[] = [];
+  const card = (s: string, body: { format: { properties: object } }) => {
+    if ("fixed" in body.format.properties) return { ...OK, fixed: s };
+    if (fail) return {}; // a bad answer
+    read.push(s);
+    return "facts" in body.format.properties ? { facts: [{ text: "Lives in Osaka.", quote: "大阪" }] } : { partnerFacts: [{ text: "Has a dog.", quote: "犬" }] };
+  };
+  const opts = {
+    ollamaUrl: await fakeOllama(["やあ！", "犬がいるよ。", "またね！", "SUMMARY", "また来たね！", "そう。", "じゃあね！", "SUMMARY", "やあ！"], card),
+    model: "x",
+    sessionDir: tmp(),
+    profileFile,
+  };
+  let now = new Date(2026, 2, 1, 9);
+  const first = new TurnEngine({ ...opts, now: () => now });
+  await first.start();
+  await first.say("大阪に住んでいます。");
+  await first.end();
+  expect(existsSync(profileFile)).toBe(false);
+  fail = false;
+  now = new Date(2026, 2, 1, 18);
+  const e = restart ? new TurnEngine({ ...opts, now: () => now }) : first;
+  await e.start();
+  await vi.waitFor(() => expect(read).toEqual(["大阪に住んでいます。", "やあ！\n犬がいるよ。\nまたね！"])); // in idle time, without a new line
+  expect(texts(profile(profileFile).facts)).toEqual(["Lives in Osaka."]);
+  await e.say("うん。");
+  await e.end();
+  expect(read.slice(2)).toEqual(["うん。", "また来たね！\nそう。\nじゃあね！"]);
+  now = new Date(2026, 2, 1, 20);
+  await e.start();
+  await new Promise((r) => setTimeout(r, 100));
+  expect(read).toHaveLength(4);
+});
+
+test("a quick Start after End keeps the waiting draft cards for the file of the first session and the mistake bank", async () => {
+  const sessionDir = tmp();
+  const mistakeBank = join(tmp(), "mistakes.json");
+  let ms = 5000;
+  let now = new Date(2026, 2, 1, 9);
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["やあ！", "いいね。", "そう。", "またね！", "SUMMARY", "また来たね！"], (s) => ({ fixed: s, note: "Fix.", tag: "particle" }), (b) => (b.format ? ms : 0)),
+    model: "x",
+    sessionDir,
+    mistakeBank,
+    now: () => now,
+  });
+  await e.start();
+  await e.say("一つ目。");
+  await e.say("二つ目。");
+  await e.end();
+  ms = 0;
+  now = new Date(2026, 2, 1, 9, 30);
+  await e.start();
+  await vi.waitFor(() => expect(existsSync(mistakeBank) && profile(mistakeBank)).toEqual({ particle: 2 }));
+  const [one, two] = readdirSync(sessionDir).sort().map((f) => profile(join(sessionDir, f)));
+  expect(one.transcript.map((l: Line) => [l.text, l.card?.tag])).toEqual([["やあ！", undefined], ["一つ目。", "particle"], ["いいね。", undefined], ["二つ目。", "particle"], ["そう。", undefined], ["またね！", undefined]]);
+  expect(one.summary).toBe("SUMMARY");
+  expect(new Date(one.end)).toEqual(new Date(2026, 2, 1, 9));
+  expect(two.transcript.map((l: Line) => l.text)).toEqual(["また来たね！"]);
+  expect(e.transcript.map((l) => l.text)).toEqual(["また来たね！"]);
+});
+
 test("a bad answer for the learner's facts does not stop the partner facts", async () => {
   const profileFile = join(tmp(), "profile.json");
   const e = new TurnEngine({
@@ -1915,6 +2115,7 @@ async function nextGreetings(start: Date, end: Date, next: Date) {
 test("on the same day, the partner says また来たね, also without a restart", async () => {
   for (const p of await nextGreetings(new Date(2026, 2, 1, 9), new Date(2026, 2, 1, 10), new Date(2026, 2, 1, 19))) {
     expect(p).toContain("また来たね");
+    expect(p).toContain("「昨日」ではなく「さっき」");
     expect(p).toContain("こんばんは");
     expect(p).not.toContain("久しぶり");
   }

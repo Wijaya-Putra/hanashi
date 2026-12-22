@@ -83,6 +83,7 @@ app.whenReady().then(() => {
     onChange: (t) => send('transcript', t),
     onAudio: (wav, mood) => send('audio', wav, mood),
     onStopAudio: () => send('stopAudio'),
+    onWriting: (on) => send('writing', on),
     onSession: (state) => {
       if (state === 'on') {
         send('avatar', (avatar = readAvatar()))
@@ -118,6 +119,7 @@ app.whenReady().then(() => {
   ipcMain.handle('ready', () => ready) // answers when the services do
   ipcMain.handle('mute', (_e, on: boolean) => engine.mute(on))
   ipcMain.handle('cancelSilence', () => engine.cancelSilence())
+  ipcMain.handle('resumeSilence', () => engine.resumeSilence())
   ipcMain.handle('translate', (_e, i: number) => engine.translate(i))
   ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
   ipcMain.handle('settings', settings)
