@@ -52,11 +52,12 @@ If Ollama gives an error, close Chrome and other programs that use the graphics 
 The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. It reads the file once per launch.
 
 ```json
-{ "voice": "コハク", "pushToTalk": "" }
+{ "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800 }
 ```
 
 - `voice`: the AivisSpeech speaker name, `まお` or `コハク`.
 - `pushToTalk`: a key code such as `"F2"`. Empty means voice detection alone ends a turn.
+- `endOfTurnMs`: how long the app waits after you stop speaking before it ends your turn, in milliseconds. The default is `800` (0.8 seconds). Raise it, for example to `1400`, if the app cuts you off while you think of a word. A higher value makes every reply start later. It must be a number from `400` to `5000`; any other value gives the default. Push-to-talk ignores it. If your `settings.json` does not have this field, add it.
 
 ## Your data
 
