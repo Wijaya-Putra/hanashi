@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { CONFIRM_SESSIONS, Fact, PartnerFact } from './fact'
 import { Mood, MOOD_PROMPT, MoodReader, removeLaterMarks, styleId } from './mood'
 import { loadProfile, saveProfile } from './profile'
@@ -48,7 +48,24 @@ const SYSTEM = [
   '相手の生活や気分について話してください。日本語の勉強や上達については聞かないでください。',
   '会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。',
 ].join('')
-const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
+// The greeting: the time of day and the gap since the last session, then one question. The question comes from the last session, else from a fact, else it is general.
+// It offers only what exists: without a memory, the model invents one.
+const greet = (now: Date, lastEnd: Date | undefined, summaries: boolean, facts: boolean) => {
+  const hour = now.getHours()
+  const hello = hour >= 5 && hour < 11 ? 'おはよう' : hour >= 11 && hour < 18 ? 'こんにちは' : 'こんばんは'
+  return [
+    `（今は${localDate(now)}の${hour}:${String(now.getMinutes()).padStart(2, '0')}です。会話を始めてください。まず「${hello}」と短くあいさつしてください。`,
+    lastEnd ? gapText(daysBetween(lastEnd, now)) : '',
+    '次に、質問を一つだけしてください。',
+    summaries
+      ? `前回の会話に予定や気になることがあれば、それについて聞いてください。${localDate(now)}より前の日付の予定は、もう終わっています。準備ではなく、結果を聞いてください。例:「試験どうだった？」まだ先の予定なら、今の気持ちや準備を聞いてください。なければ、`
+      : '',
+    facts ? '相手について覚えていることから聞いてください。それもなければ、' : '',
+    'だれにでも答えやすい、やさしい質問をしてください。',
+    summaries || facts ? '' : '相手のことはまだ何も知りません。前に聞いたように話さないでください。',
+    '）',
+  ].join('')
+}
 const GOODBYE = '（相手は今日の会話を終わります。短い別れのあいさつを一つだけ言ってください。質問はしないでください。）'
 const CHECK_IN =
   '（相手はしばらく何も言っていません。友だちのように、まだいるか一言で確かめて、手伝うか、別の話にするか聞いてください。例:「まだいる？難しかった？別の話にする？」前の質問は、くり返さない、言い換えない。）'
@@ -59,7 +76,8 @@ const REACTIONS = ['うん', 'うんうん', 'へえ'] // neutral, so they also 
 const CORRECT =
   'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
 const SUMMARIZE =
-  'Summarize this Japanese conversation in a few short English sentences: the topics and the facts the learner told. The first message can be the summary so far: keep its content.'
+  'Summarize this Japanese conversation in a few short English sentences: the topics, the facts the learner told, and the learner\'s mood and plans, each with its date as YYYY-MM-DD (never "tomorrow" or "next week"). The first message can be the summary so far: keep its content.'
+const DAY = 86_400_000 // ms
 const SUMMARY_EVERY = 20 // user turns
 const EXTRACT_EVERY = 10 // user turns
 const EXTRACT =
@@ -110,6 +128,29 @@ const RUBY_FORMAT = {
   required: ['parts'],
 }
 
+// "2026-03-01" in local time
+const localDate = (d: Date) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+
+// Calendar days in local time: 23:50 to 00:10 is 1 day. The rounding covers a clock change (summer time).
+const daysBetween = (from: Date, to: Date) => Math.round((new Date(to).setHours(0, 0, 0, 0) - new Date(from).setHours(0, 0, 0, 0)) / DAY)
+
+const gapText = (days: number) => {
+  if (days < 0) return '' // the computer clock was moved back
+  if (days === 0) return '相手と最後に話したのは今日です。「また来たね」と言ってください。'
+  return `相手と最後に話したのは${days}日前です。${days >= 3 ? '「久しぶり」と言ってください。' : ''}`
+}
+
+type SessionFile = { transcript?: Line[]; summary?: string; end?: string }
+
+// The end of a saved session. Older files have no "end": the last save is the end, if it is within a day of the start.
+// A later save time means that the file was copied, so the start (the file name) counts.
+function sessionEnd(file: string, s: SessionFile) {
+  if (s.end) return new Date(s.end)
+  const start = new Date(basename(file, '.json').replace(/T(\d+)-(\d+)-(\d+)-(\d+)Z$/, 'T$1:$2:$3.$4Z'))
+  const saved = statSync(file).mtime
+  return Math.abs(saved.getTime() - start.getTime()) < DAY ? saved : start
+}
+
 // Headless turn engine. Text in, transcript out. Model service errors become transcript lines.
 export class TurnEngine {
   transcript: Line[] = []
@@ -129,6 +170,8 @@ export class TurnEngine {
   summary = '' // rolling summary of the lines before `summarized`
   private summarized = 0
   private file?: string
+  private endedAt?: Date // End or app close; a later save of this session keeps it
+  private lastEnd?: Date // the end of the session before this one
   facts: Fact[] = []
   partnerFacts: PartnerFact[] = [] // what the partner said about itself
   private extracted = 0 // user lines before this transcript index are extracted
@@ -178,22 +221,25 @@ export class TurnEngine {
     this.summarized = this.extracted = this.partnerExtracted = 0
     this.extractDue = false
     this.replyCall = new AbortController()
+    this.endedAt = undefined
     if (this.o.sessionDir) {
       const dir = this.o.sessionDir
       // File names are ISO times, so name order is time order.
-      this.pastSummaries = readdirSync(dir)
+      const sessions = readdirSync(dir)
         .filter((f) => f.endsWith('.json'))
         .sort()
-        .map((f) => {
+        .flatMap((f) => {
           try {
-            return (JSON.parse(readFileSync(join(dir, f), 'utf-8')) as { summary?: string }).summary ?? ''
+            const s = JSON.parse(readFileSync(join(dir, f), 'utf-8')) as SessionFile
+            // Only a session where the partner spoke counts for the gap.
+            return [{ summary: s.summary ?? '', end: s.transcript?.some((l) => l.role === 'partner') ? sessionEnd(join(dir, f), s) : undefined }]
           } catch {
-            return '' // a broken session file does not stop the app
+            return [] // a broken session file does not stop the app
           }
         })
-        .filter(Boolean)
-        .slice(-3)
-      this.file = join(dir, `${(this.o.now?.() ?? new Date()).toISOString().replace(/[:.]/g, '-')}.json`)
+      this.pastSummaries = sessions.map((s) => s.summary).filter(Boolean).slice(-3)
+      this.lastEnd = sessions.flatMap((s) => (s.end && !isNaN(s.end.getTime()) ? [s.end] : [])).at(-1)
+      this.file = join(dir, `${this.now().toISOString().replace(/[:.]/g, '-')}.json`)
     }
     const oldVoice = this.voice?.name
     this.voice = this.readVoice()
@@ -203,7 +249,7 @@ export class TurnEngine {
     if (this.ended) this.o.onChange?.([...this.transcript])
     this.ended = 0
     this.setSession('on')
-    await this.priority({ role: 'user', content: GREET })
+    await this.priority({ role: 'user', content: greet(this.now(), this.lastEnd, this.pastSummaries.length > 0, this.facts.length > 0) })
   }
 
   // End button: the reply in progress stops, one goodbye, then the same work as app close.
@@ -222,6 +268,10 @@ export class TurnEngine {
     })())
   }
 
+  private now() {
+    return this.o.now?.() ?? new Date()
+  }
+
   private setSession(state: SessionState) {
     this.session = state
     this.o.onSession?.(state)
@@ -229,6 +279,8 @@ export class TurnEngine {
 
   private stopTalk() {
     this.setSession('ending')
+    this.endedAt = this.now()
+    this.save()
     this.cancelSilence()
     this.replyCall.abort()
     this.voiceEnd = 0
@@ -409,7 +461,7 @@ export class TurnEngine {
     const upTo = this.transcript.length
     try {
       const prev = this.summary ? [{ role: 'user', content: this.summary }] : []
-      const summary = (await this.idleChat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history(false)], undefined, ctl.signal)).trim()
+      const summary = (await this.idleChat([{ role: 'system', content: `${SUMMARIZE} Today is ${localDate(this.now())} (${this.now().toLocaleDateString('en', { weekday: 'long' })}).` }, ...prev, ...this.history(false)], undefined, ctl.signal)).trim()
       if (upTo <= this.summarized) return // a summary of more lines came first
       this.summary = summary
       this.summarized = upTo
@@ -419,9 +471,9 @@ export class TurnEngine {
     }
   }
 
-  // Text only, written after every change, so a crash loses nothing.
+  // Text only, written after every change, so a crash loses nothing. During the session, "end" is the time of the last change.
   private save() {
-    if (this.file) writeFileSync(this.file, JSON.stringify({ transcript: this.transcript, summary: this.summary }, null, 2))
+    if (this.file) writeFileSync(this.file, JSON.stringify({ transcript: this.transcript, summary: this.summary, end: this.endedAt ?? this.now() }, null, 2))
   }
 
   // Speech in: 16 kHz mono samples from voice detection. The WAV stays in memory; no audio file is written.
