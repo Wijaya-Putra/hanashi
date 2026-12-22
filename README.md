@@ -18,6 +18,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 - After 20 seconds of silence, the partner checks in once: it asks if you are still there and offers help or a new topic. After 20 more seconds it opens one new topic from its memory of you. Then it waits for you.
 - A furigana switch, and a translate button on each partner line.
 - Memory: about 30 facts about you, each with your source quote. A notice shows each new fact with Undo and Edit. The Memory screen lets you read, edit, and delete every fact.
+- Partner facts: about 15 things the partner said about itself, so that it does not contradict itself later. Your personality text wins when the two conflict. The Memory screen shows them under "About the partner", with edit and delete.
 - A mistake bank. The partner steers the talk to your top 3 error tags.
 - One session file per session, saved after every turn, with a rolling summary every 20 turns.
 
@@ -72,7 +73,7 @@ The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hana
 All files are in `%APPDATA%\hanashi`:
 
 - `sessions/`: one JSON file per session (transcript, summary with your mood and plans, and the end time).
-- `profile.json`: the facts the partner remembers about you.
+- `profile.json`: the facts the partner remembers about you, and the partner facts.
 - `mistakes.json`: the count of each error tag.
 
 Delete a file to reset that part.
