@@ -159,14 +159,15 @@ test("a model service that answers with an error shows Ollama's own reason, not 
   expect(e.transcript[0].text).not.toMatch(/not reachable/);
 });
 
-// Fake AivisSpeech: VOICEVOX-style /speakers, /audio_query, /synthesis.
-async function fakeVoice(audio: string | Buffer = "WAVDATA") {
+// Fake AivisSpeech: VOICEVOX-style /speakers, /audio_query, /synthesis. A function gives the audio of each text; undefined is an error.
+async function fakeVoice(audio: string | Buffer | ((text: string) => string | Buffer | undefined) = "WAVDATA") {
   const calls: string[] = [];
   const spoken: string[] = [];
   const v = createServer((req, res) => {
     const u = new URL(req.url!, "http://x");
     calls.push(`${u.pathname}?speaker=${u.searchParams.get("speaker")}`);
-    req.resume().on("end", () => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c)).on("end", () => {
       if (u.pathname === "/speakers")
         res.end(
           JSON.stringify([
@@ -176,8 +177,12 @@ async function fakeVoice(audio: string | Buffer = "WAVDATA") {
         );
       else if (u.pathname === "/audio_query") {
         spoken.push(u.searchParams.get("text")!);
-        res.end('{"q":1}');
-      } else res.end(audio);
+        res.end(JSON.stringify({ text: u.searchParams.get("text") }));
+      } else {
+        const out = typeof audio === "function" ? audio(JSON.parse(Buffer.concat(chunks).toString()).text) : audio;
+        if (out === undefined) res.statusCode = 500;
+        res.end(out);
+      }
     });
   });
   await new Promise<void>((r) => v.listen(0, "127.0.0.1", r));
@@ -804,6 +809,54 @@ test("warm-up loads the chosen voice, without a sound or a transcript line", asy
   expect(e.transcript).toEqual([]);
 });
 
+test("noise, a typed line, the greeting and the easier question bring no reaction", async () => {
+  const { e, heard, close, hear } = await reactingTalk(["こんにちは！", "スポーツは好き？", "いいね。"], { recognized: "  ", silenceMs: 50 });
+  await e.start();
+  await vi.waitFor(() => expect(heard).toHaveLength(2)); // the easier question
+  await hear();
+  await e.say("はい。");
+  close();
+  expect(heard).toEqual(["こんにちは！", "スポーツは好き？", "いいね。"]);
+});
+
+test("reactions stay out of the transcript, the session file and the messages to the model", async () => {
+  const sessionDir = tmp();
+  const { e, heard, close, hear } = await reactingTalk(["そう。", "いいね。"], { sessionDir });
+  await hear();
+  await hear();
+  close();
+  expect(heard).toHaveLength(4);
+  const talk = ["元気です。", "そう。", "元気です。", "いいね。"];
+  expect(e.transcript.map((l) => l.text)).toEqual(talk);
+  expect(sessionFile(sessionDir).transcript.map((l: Line) => l.text)).toEqual(talk);
+  const lastReply = requests.filter((r) => r.stream).at(-1)!;
+  expect(lastReply.messages.slice(1).map((m) => m.content)).toEqual(talk.slice(0, 3));
+  expect(JSON.stringify(requests)).not.toMatch(/うん|へえ/);
+});
+
+test("the silence timer includes the length of the reaction", async () => {
+  const wav = Buffer.alloc(44 + 300);
+  wav.writeUInt32LE(1000, 28); // 300 ms of audio
+  const voice = await fakeVoice((text) => (text === "そう。" ? "no length" : wav));
+  const whisper = await fakeWhisper("元気です。");
+  let reaction = 0;
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["そう。", "スポーツは好き？"]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+    whisperUrl: whisper.url,
+    silenceMs: 100,
+    onAudio: () => (reaction ||= Date.now()),
+  });
+  await e.warmUp();
+  await e.hear(new Float32Array(1600));
+  await vi.waitFor(() => expect(requests.filter((r) => r.stream)).toHaveLength(2), { timeout: 2000, interval: 5 });
+  expect(Date.now() - reaction).toBeGreaterThanOrEqual(390); // 300 ms of reaction + 100 ms of silence
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(3));
+  voice.close();
+  whisper.close();
+});
+
 test("a failed warm-up shows nothing and the talk goes on", async () => {
   const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！"]), model: "x", voice: { url: "http://127.0.0.1:1", name: "まお" } });
   await e.warmUp();
@@ -882,4 +935,57 @@ test("app close over the time limit stops a reply that the model still writes", 
 test("a down model service does not stop the app close", async () => {
   const e = new TurnEngine({ ollamaUrl: "http://127.0.0.1:1", model: "x" });
   await expect(e.close()).resolves.toBeUndefined();
+});
+
+// A talk with a warmed-up voice. `heard` is the text of each audio the window gets, in order.
+async function reactingTalk(
+  replies: Parameters<typeof fakeOllama>[0],
+  { recognized = "元気です。", broken = [] as string[], ...opts }: { recognized?: string; broken?: string[]; sessionDir?: string; silenceMs?: number } = {},
+) {
+  const voice = await fakeVoice((text) => (broken.includes(text) ? undefined : text));
+  const whisper = await fakeWhisper(recognized);
+  const heard: string[] = [];
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(replies),
+    model: "x",
+    voice: { url: voice.url, name: "コハク" },
+    whisperUrl: whisper.url,
+    onAudio: (w) => heard.push(Buffer.from(w).toString()),
+    ...opts,
+  });
+  await e.warmUp();
+  const close = () => (e.cancelSilence(), voice.close(), whisper.close());
+  return { e, heard, close, hear: () => e.hear(new Float32Array(1600)) };
+}
+
+test("a spoken line brings one reaction at once, before the reply audio", async () => {
+  let model: ServerResponse | undefined;
+  const { heard, close, hear } = await reactingTalk([(res) => (model = res)]);
+  const turn = hear();
+  await vi.waitFor(() => expect(model).toBeDefined());
+  const first = [...heard]; // the model has not written anything yet
+  model!.end(streamed("いいですね。どこですか？") + DONE);
+  await turn;
+  close();
+  expect(first).toEqual([expect.stringMatching(/^(うん|うんうん|へえ)$/)]);
+  expect(heard.slice(1)).toEqual(["いいですね。", "どこですか？"]);
+});
+
+test("the same reaction never plays twice in a row", async () => {
+  const { heard, close, hear } = await reactingTalk(Array(30).fill("そう。"));
+  for (let i = 0; i < 30; i++) await hear();
+  close();
+  const reactions = heard.filter((t) => t !== "そう。");
+  expect(reactions).toHaveLength(30);
+  expect(new Set(reactions).size).toBe(3);
+  reactions.slice(1).forEach((t, i) => expect(t).not.toBe(reactions[i]));
+});
+
+test("a reaction that cannot be prepared is left out, and the talk goes on without a repeat", async () => {
+  const { e, heard, close, hear } = await reactingTalk(["そう。", "いいね。"], { broken: ["うんうん", "へえ"] });
+  await hear();
+  await hear();
+  close();
+  expect(heard).toEqual(["うん", "そう。", "いいね。"]);
+  expect(e.transcript.map((l) => l.role)).toEqual(["user", "partner", "user", "partner"]);
 });

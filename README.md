@@ -10,6 +10,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 
 - The partner speaks first, leads the talk, and mirrors your register (polite or casual).
 - Voice detection ends your turn when you stop speaking. A push-to-talk key is optional. You can also type.
+- The partner makes a short sound such as うん right after you speak, then replies.
 - A draft correction card under each of your lines: the fixed sentence, one English note, and a grammar tag. Casual forms are not mistakes.
 - After 8 seconds of silence, the partner asks one easier question.
 - A furigana switch, and a translate button on each partner line.

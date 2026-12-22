@@ -32,6 +32,7 @@ const SYSTEM =
   'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。'
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
 const EASIER = '（相手は答えられませんでした。前の質問より、もっとやさしくて短い質問を一つだけしてください。）'
+const REACTIONS = ['うん', 'うんうん', 'へえ'] // neutral, so they also fit sad news
 const CORRECT =
   'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
 const SUMMARIZE =
@@ -81,6 +82,8 @@ export class TurnEngine {
   private cardCall?: AbortController
   private silence?: NodeJS.Timeout
   private voiceEnd = 0 // time when the last audio sent to the window stops playing
+  private reactions: Uint8Array[] = [] // the audio of each reaction, made at launch
+  private lastReaction?: Uint8Array
   summary = '' // rolling summary of the lines before `summarized`
   private summarized = 0
   private file?: string
@@ -266,7 +269,18 @@ export class TurnEngine {
     } catch (e) {
       return this.note(`whisper.cpp is not reachable at ${this.o.whisperUrl} (${(e as Error).message}). Start whisper-server and try again.`)
     }
-    if (text) await this.say(text)
+    if (!text) return
+    this.react()
+    await this.say(text)
+  }
+
+  // Only a sound: it never becomes a transcript line. The window plays the reply audio after it.
+  private react() {
+    const others = this.reactions.filter((r) => r !== this.lastReaction) // never the same one twice in a row
+    const next = others[Math.floor(Math.random() * others.length)]
+    if (!next) return
+    this.lastReaction = next
+    this.play(next)
   }
 
   // The user started to speak: no easier question now.
@@ -476,15 +490,16 @@ export class TurnEngine {
     this.silence.unref?.()
   }
 
-  // Launch: AivisSpeech loads the voice at the first synthesis, so make one short sound and drop it.
+  // Launch: make the reactions. This also loads the voice, because AivisSpeech loads it at the first synthesis.
   // A failure stays silent: the first spoken line shows the error if the voice is still down.
   async warmUp() {
     const v = this.o.voice
     if (!v) return
     try {
-      await this.synthesize(v, await this.voiceId(v), 'うん')
+      const id = await this.voiceId(v)
+      for (const text of REACTIONS) this.reactions.push(await this.synthesize(v, id, text))
     } catch {
-      // The first line loads the voice instead.
+      // The talk works without the missing reactions. The first line loads the voice instead.
     }
   }
 
