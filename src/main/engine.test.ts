@@ -171,8 +171,26 @@ async function fakeVoice(audio: string | Buffer | ((text: string) => string | Bu
       if (u.pathname === "/speakers")
         res.end(
           JSON.stringify([
-            { name: "まお", styles: [{ name: "ノーマル", id: 7 }] },
-            { name: "コハク", styles: [{ name: "ノーマル", id: 9 }] },
+            {
+              name: "まお",
+              styles: [
+                { name: "ノーマル", id: 7 },
+                { name: "ふつー", id: 70 },
+                { name: "あまあま", id: 71 },
+                { name: "おちつき", id: 72 },
+                { name: "からかい", id: 73 },
+                { name: "せつなめ", id: 74 },
+              ],
+            },
+            {
+              name: "コハク",
+              styles: [
+                { name: "ノーマル", id: 9 },
+                { name: "あまあま", id: 91 },
+                { name: "せつなめ", id: 92 },
+                { name: "ねむたい", id: 93 },
+              ],
+            },
           ]),
         );
       else if (u.pathname === "/audio_query") {
@@ -360,7 +378,8 @@ test("the silence timer counts from the end of the partner voice, also when the 
         res.write(streamed("いいですね。"));
         setTimeout(() => res.end(streamed("どこですか？") + DONE), 400); // the first sentence has stopped playing
       },
-      "never",
+      "まだいる？",
+      "ねこは元気？",
     ]),
     model: "x",
     voice: { url: voice.url, name: "まお" },
@@ -372,6 +391,7 @@ test("the silence timer counts from the end of the partner voice, also when the 
   await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 2000, interval: 5 });
   expect(Date.now() - heard).toBeGreaterThanOrEqual(290); // 200 ms of voice + 100 ms of silence
   await vi.waitFor(() => expect(e.transcript).toHaveLength(2));
+  e.cancelSilence();
   voice.close();
 });
 
@@ -511,23 +531,66 @@ test("no audio file is written", async () => {
   expect(files()).toEqual(before);
 });
 
-test("silence after a partner line brings one easier question, then the partner waits", async () => {
+// The last message of each reply call: what the partner was asked to do or to answer.
+const asked = () => requests.filter((r) => r.stream).map((r) => r.messages.at(-1)!.content);
+
+test("the first silence brings a check-in, the second a new topic, then the partner waits", async () => {
   const e = new TurnEngine({
-    ollamaUrl: await fakeOllama(["こんにちは！しゅみは何ですか？", "スポーツは好き？", "今日は何を食べた？"]),
+    ollamaUrl: await fakeOllama(["こんにちは！しゅみは何ですか？", "まだいる？難しかった？別の話にする？", "ねこは元気？", "never"]),
     model: "x",
     silenceMs: 50,
   });
   await e.start();
   expect(e.transcript).toHaveLength(1);
-  await vi.waitFor(() => expect(e.transcript).toHaveLength(2));
-  await new Promise((r) => setTimeout(r, 150));
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(3));
+  await new Promise((r) => setTimeout(r, 200));
   expect(e.transcript.map((l) => [l.role, l.text])).toEqual([
     ["partner", "こんにちは！しゅみは何ですか？"],
-    ["partner", "スポーツは好き？"],
+    ["partner", "まだいる？難しかった？別の話にする？"],
+    ["partner", "ねこは元気？"],
   ]);
+  expect(asked()[1]).toMatch(/まだいる.*言い換えない/);
+  expect(asked()[2]).toMatch(/新しい話題/);
 });
 
-test("speech that starts before the silence limit stops the easier question", async () => {
+test("the new topic after a silence can use the facts and the earlier sessions", async () => {
+  const sessionDir = tmp();
+  const profileFile = join(tmp(), "profile.json");
+  writeFileSync(join(sessionDir, "2026-01-01.json"), JSON.stringify({ summary: "They talked about a trip to Kyoto." }));
+  writeFileSync(profileFile, JSON.stringify({ facts: [{ id: "1", text: "Has a cat.", quote: "ねこがいます", sessions: 5 }] }));
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？", "ねこは元気？"]), model: "x", silenceMs: 50, sessionDir, profileFile });
+  await e.start();
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(3));
+  expect(asked()[2]).toMatch(/覚えていること/);
+  expect(requests[2].messages[0].content).toMatch(/Has a cat\.[^]*trip to Kyoto/);
+});
+
+test("a line from the learner starts the silence sequence again", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？", "ねこは元気？", "いいね。", "おーい？", "旅行は？", "never"]),
+    model: "x",
+    silenceMs: 50,
+  });
+  await e.start();
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(3));
+  await e.say("元気です。");
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(7));
+  await new Promise((r) => setTimeout(r, 200));
+  expect(e.transcript.slice(3).map((l) => l.text)).toEqual(["元気です。", "いいね。", "おーい？", "旅行は？"]);
+  expect(asked()[4]).toBe(asked()[1]);
+  expect(asked()[5]).toBe(asked()[2]);
+});
+
+test("speech after the check-in stops the new topic", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？", "never"]), model: "x", silenceMs: 200 });
+  await e.start();
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(2), { interval: 5 });
+  e.cancelSilence();
+  await new Promise((r) => setTimeout(r, 350));
+  expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！", "まだいる？"]);
+});
+
+test("speech that starts before the silence limit stops the check-in", async () => {
   const e = new TurnEngine({
     ollamaUrl: await fakeOllama(["こんにちは！", "never"]),
     model: "x",
@@ -785,31 +848,31 @@ test("a fact deleted while the merge call runs stays deleted", async () => {
   expect(facts.slice(-2)).toEqual(["new1", "new2"]);
 });
 
-test("the silence question stops a running card call and goes first", async () => {
+test("the check-in stops a running card call and goes first", async () => {
   const e = new TurnEngine({
-    ollamaUrl: await fakeOllama(["こんにちは！", "そう。", "スポーツは好き？"], undefined, 2000),
+    ollamaUrl: await fakeOllama(["こんにちは！", "そう。", "まだいる？", "ねこは元気？"], undefined, 2000),
     model: "x",
     silenceMs: 50,
   });
   await e.start();
   e.cancelSilence();
   await e.say("うん。");
-  await vi.waitFor(() => expect(e.transcript.map((l) => l.text)).toContain("スポーツは好き？"), { timeout: 1000 });
+  await vi.waitFor(() => expect(e.transcript.map((l) => l.text)).toContain("まだいる？"), { timeout: 1000 });
   e.cancelSilence();
 });
 
-test("a line said during the silence question waits for it, so its reply sees the question", async () => {
+test("a line said during the check-in waits for it, so its reply sees the check-in", async () => {
   const e = new TurnEngine({
-    ollamaUrl: await fakeOllama(["こんにちは！", "スポーツは好き？", "いいね。"], undefined, (b) => (b.messages.at(-1)!.content.includes("やさしくて短い") ? 300 : 0)),
+    ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？", "いいね。"], undefined, (b) => (b.messages.at(-1)!.content.includes("まだいる") ? 300 : 0)),
     model: "x",
     silenceMs: 50,
   });
   await e.start();
-  await vi.waitFor(() => expect(requests).toHaveLength(2)); // the silence question is on its way
+  await vi.waitFor(() => expect(requests).toHaveLength(2)); // the check-in is on its way
   await e.say("はい。");
   e.cancelSilence();
-  expect(e.transcript.filter((l) => l.role === "partner").map((l) => l.text)).toEqual(["こんにちは！", "スポーツは好き？", "いいね。"]);
-  expect(requests.at(-1)!.messages.map((m) => m.content)).toContain("スポーツは好き？");
+  expect(e.transcript.filter((l) => l.role === "partner").map((l) => l.text)).toEqual(["こんにちは！", "まだいる？", "いいね。"]);
+  expect(requests.at(-1)!.messages.map((m) => m.content)).toContain("まだいる？");
 });
 
 test("a short session gets a summary on app close", async () => {
@@ -867,14 +930,15 @@ test("warm-up loads the chosen voice, without a sound or a transcript line", asy
   expect(e.transcript).toEqual([]);
 });
 
-test("noise, a typed line, the greeting and the easier question bring no reaction", async () => {
-  const { e, heard, close, hear } = await reactingTalk(["こんにちは！", "スポーツは好き？", "いいね。"], { recognized: "  ", silenceMs: 50 });
+test("noise, a typed line, the greeting and the check-in bring no reaction", async () => {
+  const { e, heard, close, hear } = await reactingTalk(["こんにちは！", "まだいる？", "いいね。"], { recognized: "  ", silenceMs: 200 });
   await e.start();
-  await vi.waitFor(() => expect(heard).toHaveLength(2)); // the easier question
+  await vi.waitFor(() => expect(heard).toHaveLength(2)); // the check-in
+  e.cancelSilence();
   await hear();
   await e.say("はい。");
   close();
-  expect(heard).toEqual(["こんにちは！", "スポーツは好き？", "いいね。"]);
+  expect(heard).toEqual(["こんにちは！", "まだいる？", "いいね。"]);
 });
 
 test("reactions stay out of the transcript, the session file and the messages to the model", async () => {
@@ -897,7 +961,7 @@ test("the silence timer includes the length of the reaction", async () => {
   const whisper = await fakeWhisper("元気です。");
   let reaction = 0;
   const e = new TurnEngine({
-    ollamaUrl: await fakeOllama(["そう。", "スポーツは好き？"]),
+    ollamaUrl: await fakeOllama(["そう。", "まだいる？", "ねこは元気？"]),
     model: "x",
     voice: { url: voice.url, name: "まお" },
     whisperUrl: whisper.url,
@@ -909,6 +973,7 @@ test("the silence timer includes the length of the reaction", async () => {
   await vi.waitFor(() => expect(requests.filter((r) => r.stream)).toHaveLength(2), { timeout: 2000, interval: 5 });
   expect(Date.now() - reaction).toBeGreaterThanOrEqual(390); // 300 ms of reaction + 100 ms of silence
   await vi.waitFor(() => expect(e.transcript).toHaveLength(3));
+  e.cancelSilence();
   voice.close();
   whisper.close();
 });
@@ -1055,17 +1120,17 @@ test("one reaction that fails does not stop the others from being prepared", asy
   expect([heard[0], heard[2]].sort()).toEqual(["うんうん", "へえ"]);
 });
 
-test("a line spoken during the easier question gets its reaction after that question, right before its own reply", async () => {
+test("a line spoken during the check-in gets its reaction after the check-in, right before its own reply", async () => {
   let model: ServerResponse | undefined;
-  const { e, heard, close, hear } = await reactingTalk(["こんにちは！", (res) => (model = res).write(streamed("スポーツは好き？")), "いいね。"], { silenceMs: 50 });
+  const { e, heard, close, hear } = await reactingTalk(["こんにちは！", (res) => (model = res).write(streamed("まだいる？")), "いいね。"], { silenceMs: 50 });
   await e.start();
-  await vi.waitFor(() => expect(heard).toEqual(["こんにちは！", "スポーツは好き？"]));
+  await vi.waitFor(() => expect(heard).toEqual(["こんにちは！", "まだいる？"]));
   const turn = hear();
   await vi.waitFor(() => expect(e.transcript.at(-1)).toMatchObject({ role: "user" })); // recognized
-  model!.end(streamed("サッカーは？") + DONE);
+  model!.end(streamed("難しかった？") + DONE);
   await turn;
   close();
-  expect(heard).toEqual(["こんにちは！", "スポーツは好き？", "サッカーは？", expect.stringMatching(/^(うん|うんうん|へえ)$/), "いいね。"]);
+  expect(heard).toEqual(["こんにちは！", "まだいる？", "難しかった？", expect.stringMatching(/^(うん|うんうん|へえ)$/), "いいね。"]);
 });
 
 test("the partner prompt includes the personality; a change applies at the next session start, not during a session", async () => {
@@ -1223,4 +1288,169 @@ test("a bad answer for the learner's facts does not stop the partner facts", asy
   await e.say("うん。");
   await e.close();
   expect(texts(profile(profileFile).partnerFacts)).toEqual(["Has a dog."]);
+});
+
+test.each([
+  ["まお", "normal", 7],
+  ["まお", "happy", 71],
+  ["まお", "calm", 72],
+  ["まお", "sad", 74],
+  ["まお", "teasing", 73],
+  ["まお", "sleepy", 7], // no such style: the first one
+  ["コハク", "happy", 91],
+  ["コハク", "calm", 9],
+  ["コハク", "sad", 92],
+  ["コハク", "teasing", 9],
+  ["コハク", "sleepy", 93],
+])("%s speaks every sentence of a %s reply with style %i, and the window gets the mood", async (name, mood, id) => {
+  const voice = await fakeVoice();
+  const shown: Line[][] = [];
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([`[${mood}] そうだね。どうして？`]),
+    model: "x",
+    voice: { url: voice.url, name },
+    onChange: (t) => shown.push(t),
+  });
+  await e.start();
+  voice.close();
+  expect(shown.at(-1)).toEqual([{ role: "partner", text: "そうだね。どうして？", mood }]);
+  expect(voice.spoken).toEqual(["そうだね。", "どうして？"]);
+  expect(voice.calls.filter((c) => c.startsWith("/synthesis"))).toEqual([`/synthesis?speaker=${id}`, `/synthesis?speaker=${id}`]);
+});
+
+test("each reply has its own mood, and the model sees its earlier marks, so it keeps writing them", async () => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["[happy] やあ。", "[sad] そうか。", "うん。", "ね。"]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  await e.start();
+  for (const line of ["あ", "い", "う"]) await e.say(line);
+  voice.close();
+  expect(voice.calls.filter((c) => c.startsWith("/synthesis"))).toEqual([71, 74, 7, 7].map((id) => `/synthesis?speaker=${id}`));
+  const last = requests.filter((r) => r.stream).at(-1)!;
+  expect(last.messages.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual(["[happy] やあ。", "[sad] そうか。", "うん。"]);
+  expect(last.messages[0].content).toContain("[teasing]");
+});
+
+test("the session summary call gets no mood marks", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["[happy] やあ。", "[sad] そうか。", "Summary."]), model: "x", sessionDir: mkdtempSync(join(tmpdir(), "hanashi-")) });
+  await e.start();
+  await e.say("あ");
+  await e.close();
+  const call = requests.find((r) => !r.stream && !r.format && r.messages.length)!;
+  expect(call.messages.slice(1).map((m) => m.content)).toEqual(["やあ。", "あ", "そうか。"]);
+});
+
+test("the first sentence is spoken as soon as it is complete, also when the mood mark comes in parts", async () => {
+  const voice = await fakeVoice();
+  let model: ServerResponse | undefined;
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([(res) => (model = res).write(streamed("[hap"))]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  const reply = e.start();
+  await vi.waitFor(() => expect(model).toBeDefined());
+  model!.write(streamed("py"));
+  model!.write(streamed("] いいね。"));
+  await vi.waitFor(() => expect(voice.calls).toContain("/synthesis?speaker=71"));
+  expect(voice.spoken).toEqual(["いいね。"]);
+  model!.end(streamed("どこ？") + DONE);
+  await reply;
+  voice.close();
+  expect(e.transcript).toEqual([{ role: "partner", text: "いいね。どこ？", mood: "happy" }]);
+});
+
+// Each reply comes in parts of 1 to 6 characters, and in one piece.
+test.each([
+  ["no mark", "いいね。", undefined],
+  ["an unknown mood", "[excited] いいね。", undefined],
+  ["an empty mark", "[] いいね。", undefined],
+  ["a Japanese mood", "[嬉しい] いいね。", undefined],
+  ["a Japanese mood in other brackets", "【楽しい】いいね。", undefined],
+  ["other letter case and spaces", " [ Happy ]\nいいね。", "happy"],
+  ["full-width brackets", "［happy］いいね。", "happy"],
+  ["round brackets", "（happy）いいね。", "happy"],
+  ["bold", "**[happy]** いいね。", "happy"],
+  ["emphasis", "_[happy]_ いいね。", "happy"],
+  ["a label", "[mood: happy] いいね。", "happy"],
+  ["a label without brackets", "mood: happy\nいいね。", "happy"],
+  ["an unknown mood with a label", "Mood: excited\nいいね。", undefined],
+  ["JSON", '{"mood": "happy"} いいね。', "happy"],
+  ["no brackets", "happy いいね。", "happy"],
+  ["no brackets and no space", "happyいいね。", "happy"],
+  ["an unknown mood without brackets", "excited いいね。", undefined],
+  ["no closing bracket", "[happy いいね。", "happy"],
+  ["no opening bracket", "happy] いいね。", "happy"],
+  ["no closing bracket, unknown mood", "[excited いいね。", undefined],
+  ["no opening bracket, unknown mood", "excited] いいね。", undefined],
+  ["double brackets", "[[happy]] いいね。", "happy"],
+  ["a tag", "<happy>いいね。", "happy"],
+  ["an end mark inside", "[happy!] いいね。", "happy"],
+  ["a full-width end mark inside", "[happy！] いいね。", "happy"],
+  ["two marks", "[happy][sad] いいね。", "happy"],
+  ["two moods in one mark", "[happy/teasing] いいね。", "happy"],
+  ["a mark that looks like a link", "[happy](sad) いいね。", "happy"],
+  ["the mark again at the end", "[happy] いいね。[happy]", "happy"],
+  ["a closing tag", "[happy] いいね。[/happy]", "happy"],
+])("a mood mark never reaches the voice or the transcript: %s", async (_name, reply, mood) => {
+  for (const size of [1, 2, 3, 4, 5, 6, 99]) {
+    const voice = await fakeVoice();
+    const e = new TurnEngine({
+      ollamaUrl: await fakeOllama([
+        (res) => {
+          for (let i = 0; i < reply.length; i += size) res.write(streamed(reply.slice(i, i + size)));
+          res.end(DONE);
+        },
+      ]),
+      model: "x",
+      voice: { url: voice.url, name: "まお" },
+    });
+    await e.start();
+    voice.close();
+    server!.close();
+    expect(e.transcript, `parts of ${size}`).toEqual([{ role: "partner", text: "いいね。", mood }]);
+    expect(voice.spoken, `parts of ${size}`).toEqual(["いいね。"]);
+    expect(voice.calls.at(-1)).toBe(`/synthesis?speaker=${mood ? 71 : 7}`);
+  }
+});
+
+test("a mood mark before a later sentence is removed too, and the first mood counts", async () => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["[sad] そうか。[calm] 大丈夫？(happy)よし。[excited]ね。"]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  await e.start();
+  voice.close();
+  expect(voice.spoken).toEqual(["そうか。", "大丈夫？", "よし。", "ね。"]);
+  expect(e.transcript).toEqual([{ role: "partner", text: "そうか。 大丈夫？よし。ね。", mood: "sad" }]);
+});
+
+test.each(["[", "[hap", "hap", "[happy", "[happy]"])("a reply that stops inside or right after the mood mark shows only the error: %s", async (reply) => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([(res) => res.end(streamed(reply))]), model: "x", voice: { url: voice.url, name: "まお" } });
+  await e.start();
+  voice.close();
+  expect(voice.spoken).toEqual([]);
+  expect(e.transcript).toEqual([{ role: "error", text: expect.stringMatching(/Ollama/) }]);
+});
+
+test.each([
+  ["OK、行こう。", "OK、行こう。"],
+  ["OK", "OK"],
+  ["Tシャツ？", "Tシャツ？"],
+  ["iPhone いいね。", "iPhone いいね。"],
+  ["Happy birthday！", "Happy birthday！"],
+  ["[これ](https://a.jp)いいね。", "これいいね。"],
+  ["[OK](https://a.jp)", "OK"],
+  ["「いいね」って？", "「いいね」って？"],
+  ["[笑]いいね。", "[笑]いいね。"],
+])("a reply without a mood mark keeps its first words: %s", async (reply, text) => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([reply]), model: "x" });
+  await e.start();
+  expect(e.transcript).toEqual([{ role: "partner", text }]);
 });
