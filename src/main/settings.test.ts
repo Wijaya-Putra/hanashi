@@ -27,5 +27,21 @@ test.each(['"1400"', 'null', 'true', '[1400]', '-1', '0', '399', '5001', '1e999'
 })
 
 test('a bad end-of-turn time keeps the other settings', () => {
-  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800 })
+  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800, personality: DEFAULTS.personality })
+})
+
+test('reads the personality', () => {
+  expect(parseSettings('{"personality":"Name: ユキ\\nLikes: cats"}').personality).toBe('Name: ユキ\nLikes: cats')
+})
+
+test('cuts the personality at 500 characters', () => {
+  expect(parseSettings(JSON.stringify({ personality: 'あ'.repeat(500) + 'い' })).personality).toBe('あ'.repeat(500))
+})
+
+test.each(['{}', '{"personality":""}', '{"personality":" \\n "}', '{"personality":3}', '{'])('uses the default personality for %j', (text) => {
+  const { personality } = parseSettings(text)
+  expect(personality).toMatch(/Japan/)
+  expect(personality).toMatch(/food/)
+  expect(personality).toMatch(/games/)
+  expect(personality.length).toBeLessThanOrEqual(500)
 })

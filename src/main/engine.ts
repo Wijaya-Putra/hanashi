@@ -26,6 +26,8 @@ type Opts = {
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
   profileFile?: string // remembered facts about the user; no file means no memory
   mistakeBank?: string // JSON file of grammar tag -> count, filled from the cards
+  personality?: () => string // who the partner is; read at each session start, so a change never applies during a session
+  onPartnerName?: (name: string) => void // a session starts: the partner name for the window
   onFacts?: (facts: Fact[], added: Fact[]) => void // profile changed: all facts, plus the new ones for the notice
 }
 
@@ -92,11 +94,13 @@ export class TurnEngine {
   private extracted = 0 // user lines before this transcript index are extracted
   private extractDue = false
   private extractCall?: AbortController
+  private personality = ''
   private pastSummaries: string[] = [] // the last 3 earlier sessions, oldest first
   private replying: Promise<void> = Promise.resolve() // the last reply in line: one reply at a time
   private idle = new AbortController() // a reply aborts it: summary, translation and furigana calls stop and run again after the reply
   private closed = new AbortController() // the close work is over: no more model calls or transcript lines
   constructor(private o: Opts) {
+    this.personality = o.personality?.() ?? '' // the window shows the name before the first session
     if (o.profileFile) {
       try {
         this.facts = loadProfile(o.profileFile)
@@ -135,7 +139,14 @@ export class TurnEngine {
   }
 
   start() {
+    this.personality = this.o.personality?.() ?? ''
+    this.o.onPartnerName?.(this.partnerName)
     return this.priority({ role: 'user', content: GREET })
+  }
+
+  // From "Name: ハル", "名前：ハル" or "name is Haru" in the personality. No such text: "Partner".
+  get partnerName() {
+    return /(?:\bname[ \t]*(?:[:：]|is\b)|名前[ \t]*[:：は])[ \t\u3000]*([^\n,.;(、。（]+?)[ \t\u3000]*(?:です|だよ|[\n,.;(、。（]|$)/i.exec(this.personality)?.[1] ?? 'Partner'
   }
 
   // A spoken line brings a reaction before its reply; a typed line does not.
@@ -445,6 +456,7 @@ export class TurnEngine {
     const past = this.pastSummaries.map((s) => `- ${s}`)
     return [
       SYSTEM + this.focus(),
+      ...(this.personality ? ['Who you are. Never contradict this:', this.personality] : []),
       ...(facts.length ? ['What you know about the user:', ...facts] : []),
       ...(past.length ? ['Earlier sessions, oldest first:', ...past] : []),
     ].join('\n')
