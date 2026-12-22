@@ -10,7 +10,8 @@ import { PartnerPanel, type PartnerState } from './PartnerPanel'
 import { leaveMemory, newFacts } from './newFacts'
 import { changedPart } from './changedPart'
 import { errorTitle } from './errorTitle'
-import { ArrowRight, Check, CircleAlert, Mic, MicOff, NotebookText, Pencil, Trash2 } from 'lucide-react'
+import { SettingsScreen } from './settings/SettingsScreen'
+import { ArrowRight, Check, CircleAlert, Mic, MicOff, NotebookText, Pencil, Settings, Trash2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -63,12 +64,13 @@ let stops = 0 // a sound from before the last stop does not play
 let stopSound = () => {}
 let showSpeaking = (_: boolean) => {} // the window sets these two
 let showMic = (_open: boolean, _error?: unknown) => {}
-const micGate = createMicGate(300, (playing) => showSpeaking(playing))
+const micGate = createMicGate()
 const micSwitch = createMicSwitch((open, error) => showMic(open, error))
+// The result resolves when this sound has ended or is dropped.
 function enqueue(wav: Uint8Array) {
   const ended = micGate.sound()
   const mine = stops
-  queue = queue.then(
+  return (queue = queue.then(
     () =>
       new Promise<void>((done) => {
         if (mine !== stops) return done()
@@ -77,7 +79,13 @@ function enqueue(wav: Uint8Array) {
         a.onended = a.onerror = () => done()
         a.play().catch(() => done())
       }).then(ended),
-  )
+  ))
+}
+// A sound of the talk shows as Speaking in the partner panel. A voice preview does not.
+let partnerSounds = 0
+function speak(wav: Uint8Array) {
+  if (partnerSounds++ === 0) showSpeaking(true)
+  void enqueue(wav).then(() => --partnerSounds === 0 && showSpeaking(false))
 }
 function stopAudio() {
   stops++
@@ -171,8 +179,10 @@ function FactCard({ f, isNew = false, left = 0, edit, remove }: FactCardProps) {
   )
 }
 
+type Screen = 'talk' | 'memory' | 'settings'
+
 // Buttons, not links: the app has no routing.
-function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: boolean) => void; newFactCount: number }) {
+function Sidebar({ screen, go, newFactCount }: { screen: Screen; go: (screen: Screen) => void; newFactCount: number }) {
   const navItem = (active: boolean) =>
     `h-auto min-h-11 justify-start gap-2.5 rounded-lg px-3 py-2.5 text-[14px] hover:bg-transparent hover:text-red [&_svg:not([class*='size-'])]:size-[18px] ${active ? 'bg-nav-active font-semibold hover:bg-nav-active' : 'font-normal'}`
   return (
@@ -182,19 +192,23 @@ function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: b
         <div className="tracking-[0.02em]">Hanashi</div>
       </div>
       <nav aria-label="Main" className="flex flex-col gap-1">
-        <Button variant="ghost" className={navItem(!memory)} aria-current={!memory ? 'page' : undefined} onClick={() => go(false)}>
+        <Button variant="ghost" className={navItem(screen === 'talk')} aria-current={screen === 'talk' ? 'page' : undefined} onClick={() => go('talk')}>
           <Mic />
           Talk
         </Button>
-        <Button variant="ghost" className={navItem(memory)} aria-current={memory ? 'page' : undefined} onClick={() => go(true)}>
+        <Button variant="ghost" className={navItem(screen === 'memory')} aria-current={screen === 'memory' ? 'page' : undefined} onClick={() => go('memory')}>
           <NotebookText />
           Memory
           {newFactCount > 0 && <Badge variant="destructive" className="ml-auto rounded-[10px] py-px text-[12px] font-normal">{newFactCount} new</Badge>}
         </Button>
+        <Button variant="ghost" className={navItem(screen === 'settings')} aria-current={screen === 'settings' ? 'page' : undefined} onClick={() => go('settings')}>
+          <Settings />
+          Settings
+        </Button>
       </nav>
       <div className="mt-auto flex items-center gap-2 text-[12px] leading-normal text-muted-foreground">
         <span className="size-2 rounded-full bg-green" />
-        All local · no audio saved
+        {screen === 'settings' ? 'Saved to settings.json' : 'All local · no audio saved'}
       </div>
     </aside>
   )
@@ -257,7 +271,7 @@ function App() {
   const [partnerFacts, setPartnerFacts] = useState<PartnerFact[]>([])
   const [newFactIds, setNewFactIds] = useState<string[]>([])
   const seenOnOpen = useRef<string[]>([]) // new-fact ids when Memory was opened
-  const [memory, setMemory] = useState(false)
+  const [screen, setScreen] = useState<Screen>('talk')
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -310,6 +324,7 @@ function App() {
         setStarting(false)
         asked.current.clear() // line numbers start again
         setShown(new Set())
+        void api.settings().then(({ voice }) => setVoice(voice)) // a new voice applies from this session
       }
       if (s !== 'on') micSwitch.want(false)
       else if (pushToTalkKey === '') micSwitch.want(true)
@@ -325,7 +340,7 @@ function App() {
     api.onSession(follow)
     api.onStopAudio(stopAudio)
     api.onTranscript(setLines)
-    api.onAudio(enqueue)
+    api.onAudio(speak)
     api.session().then(follow)
     api.facts().then(setFacts)
     api.onPartnerFacts(setPartnerFacts)
@@ -400,17 +415,17 @@ function App() {
     turn(() => api.say(t))
   }
 
-  const shell = (screen: ReactNode) => (
+  const shell = (content: ReactNode) => (
     <div className="flex h-screen bg-paper font-sans text-[14px] text-ink">
-      <Sidebar memory={memory} go={go} newFactCount={memory ? 0 : newFactIds.length} />
-      {screen}
+      <Sidebar screen={screen} go={go} newFactCount={screen === 'memory' ? 0 : newFactIds.length} />
+      {content}
     </div>
   )
   // Opening Memory clears the count; the NEW tags stay until the learner leaves Memory.
-  function go(toMemory: boolean) {
-    if (!memory && toMemory) seenOnOpen.current = newFactIds
-    if (memory && !toMemory) setNewFactIds((n) => leaveMemory(n, seenOnOpen.current))
-    setMemory(toMemory)
+  function go(to: Screen) {
+    if (screen !== 'memory' && to === 'memory') seenOnOpen.current = newFactIds
+    if (screen === 'memory' && to !== 'memory') setNewFactIds((n) => leaveMemory(n, seenOnOpen.current))
+    setScreen(to)
   }
   const partnerState: PartnerState | undefined = speaking
     ? 'speaking'
@@ -419,7 +434,8 @@ function App() {
       : session === 'on'
         ? busy ? 'thinking' : muted ? 'muted' : 'listening'
         : undefined
-  if (memory) return shell(<Memory facts={facts} partnerFacts={partnerFacts} newFactIds={newFactIds} />)
+  if (screen === 'settings') return shell(<SettingsScreen play={enqueue} />)
+  if (screen === 'memory') return shell(<Memory facts={facts} partnerFacts={partnerFacts} newFactIds={newFactIds} />)
 
   return shell(
     <div className="flex min-w-0 flex-1 flex-col">

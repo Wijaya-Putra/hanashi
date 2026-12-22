@@ -9,6 +9,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 ## Features
 
 - **Start session** and **End session** buttons. Nothing listens and nothing speaks before you press Start. At End, the partner says a short goodbye, then the app saves the summary and learns new facts. You can start a new session without a restart. If you close the app during a session, it saves the same things.
+- The partner greets you by the time of day and by the days since your last session (久しぶり after 3 or more days). Its first question follows up on your last session, for example on an exam you planned.
 - The partner speaks first and talks like a friend: always in casual speech, with a question only when it is curious. After two short answers from you, it moves to a new topic. You can speak politely or casually.
 - Voice detection ends your turn when you stop speaking. A push-to-talk key is optional. You can also type.
 - The partner makes a short sound such as うん right after you speak, then replies. Measured on the test laptop with other programs closed (medians): the sound comes 1.3 seconds after you stop, and the reply after 2.5 seconds. With other programs open and little free RAM, the reply took 3.1 to 7.4 seconds. See [bench/README.md](bench/README.md#reply-time-issue-43).
@@ -57,13 +58,13 @@ If Ollama gives an error, close Chrome and other programs that use the graphics 
 
 ## Settings
 
-The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. It reads the file at launch, and `personality` again at each session start.
+The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. You can change `personality` and `voice` on the **Settings** screen, which saves each change to this file at once. They apply from the next session. For the other fields, edit the file and restart the app. The screen keeps every field that it does not show. If the file is not valid JSON, the app uses the defaults, and the next save keeps the old text in `settings.json.broken`.
 
 ```json
 { "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800, "checkInMs": 20000, "personality": "Name: ハル\nLikes: good food, video games" }
 ```
 
-- `voice`: the AivisSpeech speaker name, `まお` or `コハク`.
+- `voice`: the name of a voice installed in AivisSpeech, for example `まお` or `コハク`. The Settings screen lists them all, with a preview.
 - `pushToTalk`: a key code such as `"F2"`. Empty means voice detection alone ends a turn.
 - `endOfTurnMs`: how long the app waits after you stop speaking before it ends your turn, in milliseconds. The default is `800` (0.8 seconds). Raise it, for example to `1400`, if the app cuts you off while you think of a word. A higher value makes every reply start later. It must be a number from `400` to `5000`; any other value gives the default. Push-to-talk ignores it. If your `settings.json` does not have this field, add it.
 - `checkInMs`: how long the partner waits in silence before it checks in, in milliseconds, counted from the end of its voice. The same time passes again before it opens a new topic. The default is `20000` (20 seconds). It must be a number from `5000` to `300000`; any other value gives the default.
@@ -73,7 +74,7 @@ The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hana
 
 All files are in `%APPDATA%\hanashi`:
 
-- `sessions/`: one JSON file per session (transcript and summary).
+- `sessions/`: one JSON file per session (transcript, summary with your mood and plans, and the end time).
 - `profile.json`: the facts the partner remembers about you, and the partner facts.
 - `mistakes.json`: the count of each error tag.
 
@@ -88,7 +89,7 @@ npm run build
 ```
 
 - `src/main/`: the Electron main process. `engine.ts` is the turn engine: one seam that tests drive with fake Ollama, whisper.cpp, and AivisSpeech servers.
-- `src/renderer/`: the React window (transcript, cards, Memory screen).
+- `src/renderer/`: the React window (transcript, cards, Memory screen). `settings/` has the Settings screen, with one file for each section.
 - `src/renderer/components/ui/`: [shadcn/ui](https://ui.shadcn.com) components. Use one of these for each control. Add a new one with `npx shadcn@latest add <name>`. Then check that it imports `cn` from `@/lib/utils`: the tool can install an npm package called `cn` by mistake. The design colors are in `src/renderer/style.css` under the shadcn/ui names (`primary`, `muted-foreground`, `border`).
 - `bench/`: the milestone 1 go/no-go benchmark and the reply time measurement. See [bench/README.md](bench/README.md).
 

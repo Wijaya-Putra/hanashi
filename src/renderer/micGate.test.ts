@@ -89,13 +89,3 @@ test('a microphone that opens while muted starts off', () => {
   gate.attach(track)
   expect(track.enabled).toBe(false)
 })
-
-test('it tells when the first sound starts and when the last one ends', () => {
-  const playing: boolean[] = []
-  const gate = createMicGate(300, (p) => playing.push(p))
-  const first = gate.sound()
-  const second = gate.sound()
-  first()
-  second()
-  expect(playing).toEqual([true, false])
-})

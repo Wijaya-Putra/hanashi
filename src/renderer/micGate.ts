@@ -1,6 +1,6 @@
 // The app has no echo cancellation: through speakers, the partner voice reaches the microphone and the partner answers itself.
 // So the microphone hears silence while a sound plays or waits to play, and a short moment after it (the echo of the room).
-export function createMicGate(tailMs = 300, onPlaying?: (playing: boolean) => void) {
+export function createMicGate(tailMs = 300) {
   let sounds = 0
   let open = true
   let muted = false
@@ -23,13 +23,11 @@ export function createMicGate(tailMs = 300, onPlaying?: (playing: boolean) => vo
     },
     // A sound is in line. Call the result once, when it has ended.
     sound() {
-      if (sounds++ === 0) onPlaying?.(true)
+      sounds++
       clearTimeout(timer)
       set(false)
       return () => {
-        if (--sounds > 0) return
-        onPlaying?.(false)
-        timer = setTimeout(() => set(true), tailMs)
+        if (--sounds === 0) timer = setTimeout(() => set(true), tailMs)
       }
     },
   }
