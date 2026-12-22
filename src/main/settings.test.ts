@@ -27,7 +27,7 @@ test.each(['"1400"', 'null', 'true', '[1400]', '-1', '0', '399', '5001', '1e999'
 })
 
 test('a bad end-of-turn time keeps the other settings', () => {
-  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800, checkInMs: 20000, model: 'gemma4:e4b', furiganaOnStart: false, personality: DEFAULTS.personality, avatar: 'placeholder', avatarImages: {} })
+  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800, checkInMs: 20000, model: 'gemma4:e4b', furiganaOnStart: false, personality: DEFAULTS.personality, avatar: 'placeholder', avatarImages: {}, avatarModel: '', avatarMotions: {} })
 })
 
 test('reads the personality', () => {
@@ -80,4 +80,18 @@ test.each(['{}', '{"avatar":""}', '{"avatar":"photo"}', '{"avatar":["images"]}',
 test.each(['null', '"a.png"', '["a.png"]', '{"angry":"a.png"}', '{"listening":3}', '{"listening":"../a.png"}', '{"listening":"C:\\\\a.png"}', '{"listening":"a.svg"}'])('has no avatar image for %s', (images) => {
   expect(parseSettings(`{"voice":"まお","avatarImages":${images}}`)).toMatchObject({ voice: 'まお', avatarImages: {} })
   expect(parseSettings(`{"avatarImages":${images}}`).avatarImages).toEqual({})
+})
+
+test('reads the Live2D model and the motion of each state', () => {
+  const saved = { avatar: 'live2d', avatarModel: 'model-1/ハル.model3.json', avatarMotions: { listening: { group: 'Idle', no: 0 }, speaking: { group: '', no: 3 } } }
+  expect(parseSettings(JSON.stringify(saved))).toMatchObject(saved)
+})
+
+test.each(['3', '"../a.model3.json"', '"a/../b.model3.json"', '"C:\\\\a.model3.json"', '"a/b.js"', '"b.model3.json"'])('has no Live2D model for %s', (model) => {
+  expect(parseSettings(`{"voice":"まお","avatarModel":${model}}`)).toMatchObject({ voice: 'まお', avatarModel: '' })
+})
+
+test.each(['null', '3', '[]', '{"angry":{"group":"a","no":0}}', '{"muted":null}', '{"muted":{"group":"a"}}', '{"muted":{"group":3,"no":0}}', '{"muted":{"group":"a","no":-1}}', '{"muted":{"group":"a","no":0.5}}', '{"happy":{"group":"a","no":0}}'])('has no motion for %s', (motions) => {
+  expect(parseSettings(`{"voice":"まお","avatarMotions":${motions}}`)).toMatchObject({ voice: 'まお' })
+  expect(parseSettings(`{"avatarMotions":${motions}}`).avatarMotions).toEqual({})
 })

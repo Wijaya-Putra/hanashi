@@ -18,6 +18,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 - After 20 seconds of silence, the partner checks in once: it asks if you are still there and offers help or a new topic. After 20 more seconds it opens one new topic from its memory of you. Then it waits for you. Noise and a deleted draft do not count as an answer: the silence time starts again.
 - A partner panel on the Talk screen: the avatar, the partner name, and the state (Listening, Thinking, Speaking, Mic muted or Getting ready).
 - Your own avatar images: one for each state, and optional ones for the mood while the partner speaks. A missing state uses the Listening image, and a missing mood uses the Speaking image. Drop or choose PNG, WebP or GIF files (at most 20 MB each) on the Settings screen. The app copies them, so you can move or delete the originals.
+- Your own Live2D model as the avatar: one motion for each state, the expression with the name of the mood, and a mouth that follows the loudness of the voice. See [Live2D avatar](#live2d-avatar).
 - A microphone button mutes and unmutes the microphone. What you were saying when you mute is not sent. While you are muted, the partner does not check in, and you can still type. After you unmute, the whole silence time counts again. Mute stays on in the next session.
 - A furigana switch, and a translate button on each partner line.
 - Memory: about 30 facts about you, each with your source quote. A notice shows each new fact with Undo and Edit. The Memory screen lets you read, edit, and delete every fact.
@@ -57,6 +58,22 @@ The app starts Ollama, AivisSpeech, and whisper-server at launch when they are d
 
 If Ollama gives an error, close Chrome and other programs that use the graphics card, then try again.
 
+## Live2D avatar
+
+Hanashi does not include Cubism Core or any model. You download both yourself, and you must read and accept the Live2D licenses yourself:
+
+1. Open the [Cubism SDK for Web page](https://www.live2d.com/en/sdk/download/web/), accept the licenses, and download **Cubism 5 SDK for Web R5**. The library in Hanashi needs the Core of R5; it refuses an older one.
+2. Get a model for Cubism 3 or newer (`.moc3`). The [sample models](https://www.live2d.com/en/learn/sample/) have their own terms. Use a model only if its license allows it.
+3. In Hanashi, open **Settings**, then **Partner avatar**, then **Live2D model**. Press **Import file** and choose `live2dcubismcore.min.js` from the `Core` folder of the SDK. You do this once. Core is a program that runs inside the Hanashi window, so import only the file from Live2D.
+4. Press **Choose model folder** and choose the folder that has the `.model3.json` file.
+5. Pick a motion for each state. A state without one plays the Listening motion. If the list is empty, the `.model3.json` file names no motions.
+
+The avatar changes at the next session start. While the partner speaks, the expression with the name of the mood (`happy`, `calm`, `sad`, `teasing` or `sleepy`; `normal` also works) shows. Capital letters do not matter. Without a match, the model shows its default face.
+
+Hanashi copies Core, the `.model3.json` file and the files that it names, except sounds. You can move or delete the originals. A model can have at most 500 MB.
+
+The processor draws the model, because the graphics memory is for the language model. This costs processor time while the Talk screen is open. If the model can't show, the placeholder shows with the reason, and the talk goes on.
+
 ## Settings
 
 The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. You can change every field except `endOfTurnMs` on the **Settings** screen, which saves each change to this file at once. For `endOfTurnMs`, edit the file. Changes apply from the next session; `furiganaOnStart` applies the next time you open the app. The screen keeps every field that it does not show. If the file is not valid JSON, the app uses the defaults, and the next save keeps the old text in `settings.json.broken`.
@@ -72,8 +89,10 @@ The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hana
 - `model`: the name of a model installed in Ollama. The default is `gemma4:e4b`. Other models are not tested against the 3-second limit. After a change, the next session unloads the old model first, so its greeting is slower.
 - `furiganaOnStart`: `true` turns the ふりがな switch on when the app opens. The default is `false`.
 - `personality`: who the partner is (name, age, likes, daily life), at most 500 characters. The app cuts a longer text. It is the same for every voice. Write `\n` for a new line. Put the name in a line such as `Name: ハル` or `名前：ハル`: the Talk screen shows it on the partner lines. Without a name, the screen shows "Partner". Empty or missing gives the built-in partner, ハル. A change applies at the next session start.
-- `avatar`: `"placeholder"` or `"images"`.
+- `avatar`: `"placeholder"`, `"images"` or `"live2d"`.
 - `avatarImages`: the file name of each image in `avatar/images`, by state (`listening`, `thinking`, `speaking`, `muted`, `waking`) and by mood (`happy`, `calm`, `sad`, `teasing`, `sleepy`). Use the Settings screen to change it. A change applies at the next session start.
+- `avatarModel`: the `.model3.json` file of the Live2D model in `avatar/models`. Use the Settings screen to change it.
+- `avatarMotions`: the Live2D motion of each state, for example `{ "listening": { "group": "Idle", "no": 0 } }`. `no` counts from 0.
 
 ## Your data
 
@@ -83,6 +102,7 @@ All files are in `%APPDATA%\hanashi`:
 - `profile.json`: the facts the partner remembers about you, and the partner facts.
 - `mistakes.json`: the count of each error tag.
 - `avatar/images/`: copies of your avatar images. The app deletes a copy after you replace or remove it.
+- `avatar/core/` and `avatar/models/`: your copies of Cubism Core and of the Live2D model. The app deletes the old model after you choose another one.
 
 Delete a file to reset that part.
 
@@ -96,6 +116,7 @@ npm run build
 
 - `src/main/`: the Electron main process. `engine.ts` is the turn engine: one seam that tests drive with fake Ollama, whisper.cpp, and AivisSpeech servers.
 - `src/main/avatarFiles.ts`: the avatar folder. The window reads it only through the read-only `avatar://` protocol.
+- `src/renderer/live2dStage.ts`: draws the Live2D model with `pixi.js` and `easy-live2d`. It loads only when a Live2D avatar shows, after Cubism Core. Never commit Cubism Core or a model.
 - `src/renderer/`: the React window (transcript, cards, Memory screen). `settings/` has the Settings screen, with one file for each section.
 - `src/renderer/components/ui/`: [shadcn/ui](https://ui.shadcn.com) components. Use one of these for each control. Add a new one with `npx shadcn@latest add <name>`. Then check that it imports `cn` from `@/lib/utils`: the tool can install an npm package called `cn` by mistake. The design colors are in `src/renderer/style.css` under the shadcn/ui names (`primary`, `muted-foreground`, `border`).
 - `bench/`: the milestone 1 go/no-go benchmark and the reply time measurement. See [bench/README.md](bench/README.md).
@@ -103,3 +124,12 @@ npm run build
 ## License notes
 
 The voices まお and コハク use the ACML 1.0 license. See [docs/voice-licenses.md](docs/voice-licenses.md).
+
+The Live2D avatar uses these libraries:
+
+- [PixiJS](https://github.com/pixijs/pixijs) and [@pixi/sound](https://github.com/pixijs/sound): MIT License.
+- [easy-live2d](https://github.com/Panzer-Jack/easy-live2d): MIT License, Copyright (c) 2025 老船长PZ_Jack. It contains the Cubism Web Framework, Copyright Live2D Inc., under the [Live2D Open Software License](https://www.live2d.com/eula/live2d-open-software-license-agreement_en.html), not under MIT.
+
+Live2D Cubism Core has the [Live2D Proprietary Software License](https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html). It is not part of this repository or of the app.
+
+**Before you publish an app with this feature, ask Live2D.** Its licenses call an app that can load any model an "Expandable Application". Such an app may need approval from Live2D before it is published, also when it is free. This project does not have that approval. See the [SDK license page](https://www.live2d.com/en/sdk/license/).

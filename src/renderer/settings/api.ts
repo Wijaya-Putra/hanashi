@@ -1,4 +1,4 @@
-import type { Avatar, AvatarImages, AvatarSlot } from '../../main/avatar'
+import type { Avatar, AvatarImages, AvatarSlot, Model } from '../../main/avatar'
 import type { Line, SessionState } from '../../main/engine'
 import type { Fact, PartnerFact } from '../../main/fact'
 import type { Mood } from '../../main/mood'
@@ -14,6 +14,9 @@ export const api = (window as unknown as {
     settings(): Promise<Settings>
     saveSettings(changes: Partial<Settings>): Promise<void>
     setAvatarImage(slot: AvatarSlot, bytes?: Uint8Array): Promise<AvatarImages> // no bytes: remove it; returns all images
+    live2d(): Promise<{ core: boolean; model?: Model }> // no model: none chosen, or its files are gone
+    importCore(): Promise<void> // asks for the file
+    importModel(): Promise<Pick<Settings, 'avatarModel' | 'avatarMotions'> | undefined> // asks for the folder; undefined: cancelled
     voices(): Promise<string[]> // rejects when AivisSpeech is down
     previewVoice(name: string): Promise<Uint8Array>
     models(): Promise<string[]> // rejects when Ollama is down

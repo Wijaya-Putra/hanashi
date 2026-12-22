@@ -4,6 +4,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { api, reason, type Settings } from './api'
 import { AvatarSection } from './AvatarSection'
 import { ConversationSection } from './ConversationSection'
+import { Live2dChoice } from './Live2dChoice'
 import { ModelsSection } from './ModelsSection'
 import { PersonalitySection } from './PersonalitySection'
 import { VoiceSection } from './VoiceSection'
@@ -42,6 +43,7 @@ export function SettingsScreen({ play }: { play: (wav: Uint8Array) => Promise<un
             <AvatarSection
               value={settings.avatar}
               images={settings.avatarImages}
+              live2d={<Live2dChoice model={settings.avatarModel} motions={settings.avatarMotions} save={save} onModel={(changes) => setSettings((s) => s && { ...s, ...changes })} />}
               save={save}
               onImages={(avatarImages) => setSettings((s) => s && { ...s, avatarImages })}
             />

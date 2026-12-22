@@ -1,8 +1,8 @@
-import { app, BrowserWindow, ipcMain, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell, type OpenDialogOptions } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Avatar, AvatarImages, AvatarSlot } from './avatar'
-import { addImage, deleteImages, serveAvatar } from './avatarFiles'
+import type { Avatar, AvatarImages, AvatarMotions, AvatarSlot } from './avatar'
+import { addImage, deleteImages, deleteModels, hasCore, importCore, importModel, readModelFile, serveAvatar } from './avatarFiles'
 import { TurnEngine } from './engine'
 import type { Settings } from './settings'
 import { loadSettings, saveSettings } from './settingsFile'
@@ -12,7 +12,7 @@ import type { ChildProcess } from 'node:child_process'
 app.disableHardwareAcceleration() // saves VRAM for the models
 
 // The window reads the avatar files through this scheme. Electron allows this call only once, before the app is ready: add other schemes to this list.
-protocol.registerSchemesAsPrivileged([{ scheme: 'avatar', privileges: { standard: true, secure: true } }])
+protocol.registerSchemesAsPrivileged([{ scheme: 'avatar', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 
 // Setting file: <userData>/settings.json, read again at each session start, so a change applies from the next session ("furiganaOnStart": from the next launch). "voice" is an AivisSpeech speaker name.
 // "pushToTalk" is an optional key code (for example "F2"); empty means voice detection alone ends a turn.
@@ -39,7 +39,12 @@ const SERVICES: Service[] = [
 ]
 const avatarDir = () => join(app.getPath('userData'), 'avatar')
 const oldImages: string[] = [] // replaced or removed, but the partner panel can still show them until the next session
-const deleteOldImages = () => deleteImages(avatarDir(), oldImages.splice(0), Object.values(loadSettings(settingsFile()).avatarImages))
+const oldModels: string[] = []
+function deleteOldFiles() {
+  const { avatarImages, avatarModel } = loadSettings(settingsFile())
+  deleteImages(avatarDir(), oldImages.splice(0), Object.values(avatarImages))
+  deleteModels(avatarDir(), oldModels.splice(0), avatarModel)
+}
 const started: ChildProcess[] = []
 let closeEngine: (() => Promise<void>) | undefined
 let closed = false
@@ -52,7 +57,7 @@ app.on('before-quit', (e) => {
     void closeEngine().finally(() => app.quit())
     return
   }
-  deleteOldImages()
+  deleteOldFiles()
   started.splice(0).forEach((c) => void stopService(c)) // stops only what this app started
 })
 
@@ -66,8 +71,8 @@ app.whenReady().then(() => {
   protocol.handle('avatar', (request) => serveAvatar(avatarDir(), request))
   const settings = () => loadSettings(settingsFile())
   const readAvatar = (): Avatar => {
-    const { avatar, avatarImages } = settings()
-    return { kind: avatar, avatarImages }
+    const { avatar, avatarImages, avatarModel, avatarMotions } = settings()
+    return { kind: avatar, avatarImages, avatarModel, avatarMotions }
   }
   let avatar = readAvatar() // what the partner panel shows; a change applies at the next session start
   // The close work runs after the window is gone.
@@ -87,7 +92,7 @@ app.whenReady().then(() => {
     onSession: (state) => {
       if (state === 'on') {
         send('avatar', (avatar = readAvatar()))
-        deleteOldImages()
+        deleteOldFiles()
       }
       send('session', state)
     },
@@ -134,6 +139,24 @@ app.whenReady().then(() => {
     saveSettings(settingsFile(), { avatarImages })
     if (old) oldImages.push(old)
     return avatarImages
+  })
+  ipcMain.handle('live2d', () => ({ core: hasCore(avatarDir()), model: readModelFile(avatarDir(), settings().avatarModel) }))
+  const choose = async (options: OpenDialogOptions) => (await dialog.showOpenDialog(win, options)).filePaths[0] // undefined: the learner cancelled
+  ipcMain.handle('importCore', async () => {
+    const file = await choose({ title: 'Import live2dcubismcore.min.js', properties: ['openFile'], filters: [{ name: 'Live2D Cubism Core', extensions: ['js'] }] })
+    if (file) await importCore(avatarDir(), file)
+  })
+  // Copies the model and returns the changed settings. The motions of the old model do not fit the new one.
+  ipcMain.handle('importModel', async () => {
+    const folder = await choose({ title: 'Choose the folder with the .model3.json file', properties: ['openDirectory'] })
+    if (!folder) return undefined
+    const avatarModel = await importModel(avatarDir(), folder)
+    const idle = readModelFile(avatarDir(), avatarModel)?.motions.find((m) => /^idle/i.test(m.group))
+    const avatarMotions: AvatarMotions = idle ? { listening: { group: idle.group, no: idle.no } } : {}
+    const old = settings().avatarModel
+    saveSettings(settingsFile(), { avatarModel, avatarMotions })
+    if (old) oldModels.push(old)
+    return { avatarModel, avatarMotions }
   })
   ipcMain.handle('voices', () => engine.voices())
   ipcMain.handle('previewVoice', (_e, name: string) => engine.previewVoice(name))

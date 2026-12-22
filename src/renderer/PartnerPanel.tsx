@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Ear, MicOff } from 'lucide-react'
 import { fittingImages, type Avatar, type PartnerState } from '../main/avatar'
 import type { Mood } from '../main/mood'
+import { Live2dAvatar } from './Live2dAvatar'
 
 export type { PartnerState }
 
@@ -13,12 +14,13 @@ export const STATE_LOOKS: Record<PartnerState, { label: string; name: string; co
   waking: { label: 'Getting ready…', name: 'Getting ready', color: 'text-muted-foreground' },
 }
 
-function Placeholder({ state }: { state?: PartnerState }) {
+// note: why the avatar of the learner does not show.
+function Placeholder({ state, note }: { state?: PartnerState; note?: string }) {
   const name = state && STATE_LOOKS[state].name
   return (
     <div
       role="img"
-      aria-label={`Avatar placeholder${name ? `, ${name}` : ''}`}
+      aria-label={`Avatar placeholder${name ? `, ${name}` : ''}${note ? `. ${note}` : ''}`}
       className="flex size-full flex-col items-center justify-center gap-2.5 rounded-[28px] border-2 border-dashed border-(--color-dashed) bg-nav-active text-center"
     >
       <svg width="64" height="64" viewBox="0 0 64 64" fill="none" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true" className="stroke-placeholder-icon">
@@ -27,7 +29,7 @@ function Placeholder({ state }: { state?: PartnerState }) {
       </svg>
       <div className="flex flex-col gap-0.5">
         <span className="text-[13px] font-semibold text-ink-2">Avatar placeholder</span>
-        {name && <span className="text-[12px] text-muted-foreground">Live2D or “{name}” image</span>}
+        {note ? <span className="line-clamp-5 px-3 text-[12px] text-red-ink">{note}</span> : name && <span className="text-[12px] text-muted-foreground">Live2D or “{name}” image</span>}
       </div>
     </div>
   )
@@ -62,7 +64,13 @@ export function PartnerPanel({ state, mood, avatar, name, voice, micOpen }: Part
       <div className="flex w-full max-w-[280px] flex-col items-center gap-3 p-4">
         <div className="relative size-[200px]">
           {state === 'listening' && micOpen && <div className="partner-ring absolute -inset-1.5 rounded-[34px] border-2 border-primary" />}
-          {avatar?.kind === 'images' ? <Images images={avatar.avatarImages} state={state} mood={mood} /> : <Placeholder state={state} />}
+          {avatar?.kind === 'images' ? (
+            <Images images={avatar.avatarImages} state={state} mood={mood} />
+          ) : avatar?.kind === 'live2d' ? (
+            <Live2dAvatar model={avatar.avatarModel} motions={avatar.avatarMotions} state={state} mood={mood} label={state ? `Partner, ${STATE_LOOKS[state].name}` : 'Partner'} fallback={(note) => <Placeholder state={state} note={note} />} />
+          ) : (
+            <Placeholder state={state} />
+          )}
           {state === 'muted' && (
             <div className="absolute -right-1.5 -bottom-1.5 flex size-10 items-center justify-center rounded-full border-3 border-paper bg-ink text-primary-foreground">
               <MicOff aria-hidden="true" className="size-[18px]" />
