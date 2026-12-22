@@ -61,6 +61,7 @@ app.whenReady().then(() => {
     model: 'gemma4:e4b',
     voice: { url: 'http://127.0.0.1:10101', name: settings.voice },
     whisperUrl: 'http://127.0.0.1:8080',
+    silenceMs: settings.checkInMs,
     personality: () => loadSettings().personality,
     onPartnerName: (name) => win.webContents.send('partnerName', name),
     onChange: (t) => win.webContents.send('transcript', t),

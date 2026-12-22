@@ -275,7 +275,7 @@ function App() {
           submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
           redemptionMs: endOfTurnMs, // the silence that ends a turn
           ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
-          onSpeechStart: () => void api.cancelSilence(), // a long answer must not get an easier question in the middle
+          onSpeechStart: () => void api.cancelSilence(), // a long answer must not get a check-in in the middle
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
         })
       } catch (e) {
@@ -413,7 +413,7 @@ function App() {
             lang="ja"
             className="h-auto min-w-0 flex-1 border-0 px-0 font-jp text-[17px] shadow-none focus-visible:ring-0 md:text-[17px]"
             value={text}
-            onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
+            onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get a check-in
             onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && send()} // Enter that picks a kanji (IME) must not send
             placeholder="日本語で入力… (Enter to send)"
           />
