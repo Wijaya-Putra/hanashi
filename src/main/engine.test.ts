@@ -1739,11 +1739,26 @@ test.each([
   expect(greetPrompt()).not.toMatch(GAP_WORDS);
 });
 
-test("the first question follows up on the last session, else on a fact, else it is general", async () => {
-  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["やあ！"]), model: "x", now: () => new Date(2026, 2, 1, 9) });
-  await e.start();
-  expect(greetPrompt()).toMatch(/前回の会話.*試験どうだった？.*覚えていること.*だれにでも/s);
-  expect(greetPrompt()).toContain("2026-03-01"); // so that the partner knows if a planned day is over
+test("the first question follows up on the last session, else on a fact, else it is general; only what exists is offered", async () => {
+  const sessionDir = tmp();
+  const profileFile = join(tmp(), "profile.json");
+  const greeting = async () => {
+    const e = new TurnEngine({ ollamaUrl: await fakeOllama(["やあ！"]), model: "x", sessionDir, profileFile, now: () => new Date(2026, 2, 6, 9) });
+    await e.start();
+    server!.close();
+    return greetPrompt();
+  };
+  const nothing = await greeting();
+  expect(nothing).toMatch(/だれにでも/);
+  expect(nothing).not.toMatch(/前回の会話|覚えていること/); // the model would invent a memory
+  writeFileSync(profileFile, JSON.stringify({ facts: [{ text: "Has a cat.", quote: "ねこ", sessions: 3 }] }));
+  const facts = await greeting();
+  expect(facts).toMatch(/覚えていること.*だれにでも/s);
+  expect(facts).not.toMatch(/前回の会話/);
+  writeFileSync(join(sessionDir, "2026-03-01T00-00-00-000Z.json"), JSON.stringify({ transcript: [], summary: "Exam on 2026-03-03." }));
+  const all = await greeting();
+  expect(all).toMatch(/前回の会話.*どうだった？.*覚えていること.*だれにでも/s);
+  expect(all).toContain("2026-03-06"); // so that the partner knows if a planned day is over
 });
 
 // A talk that starts at one time and ends at another, then the greeting of the next session: without a restart, and after one.

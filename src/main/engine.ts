@@ -49,14 +49,21 @@ const SYSTEM = [
   '会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。',
 ].join('')
 // The greeting: the time of day and the gap since the last session, then one question. The question comes from the last session, else from a fact, else it is general.
-const greet = (now: Date, lastEnd?: Date) => {
+// It offers only what exists: without a memory, the model invents one.
+const greet = (now: Date, lastEnd: Date | undefined, summaries: boolean, facts: boolean) => {
   const hour = now.getHours()
   const hello = hour >= 5 && hour < 11 ? 'おはよう' : hour >= 11 && hour < 18 ? 'こんにちは' : 'こんばんは'
   return [
     `（今は${localDate(now)}の${hour}:${String(now.getMinutes()).padStart(2, '0')}です。会話を始めてください。まず「${hello}」と短くあいさつしてください。`,
     lastEnd ? gapText(daysBetween(lastEnd, now)) : '',
-    '次に、質問を一つだけしてください。前回の会話に予定や気になることがあれば、それがどうなったか聞いてください。例:「試験どうだった？」まだ先の予定なら、もう終わったように聞かないでください。',
-    'なければ、相手について覚えていることから聞いてください。それもなければ、だれにでも答えやすい、やさしい質問をしてください。）',
+    '次に、質問を一つだけしてください。',
+    summaries
+      ? `前回の会話に予定や気になることがあれば、それについて聞いてください。${localDate(now)}より前の日付の予定は、もう終わっています。準備ではなく、結果を聞いてください。例:「試験どうだった？」まだ先の予定なら、今の気持ちや準備を聞いてください。なければ、`
+      : '',
+    facts ? '相手について覚えていることから聞いてください。それもなければ、' : '',
+    'だれにでも答えやすい、やさしい質問をしてください。',
+    summaries || facts ? '' : '相手のことはまだ何も知りません。前に聞いたように話さないでください。',
+    '）',
   ].join('')
 }
 const GOODBYE = '（相手は今日の会話を終わります。短い別れのあいさつを一つだけ言ってください。質問はしないでください。）'
@@ -236,7 +243,7 @@ export class TurnEngine {
     if (this.ended) this.o.onChange?.([...this.transcript])
     this.ended = 0
     this.setSession('on')
-    await this.priority({ role: 'user', content: greet(this.now(), this.lastEnd) })
+    await this.priority({ role: 'user', content: greet(this.now(), this.lastEnd, this.pastSummaries.length > 0, this.facts.length > 0) })
   }
 
   // End button: the reply in progress stops, one goodbye, then the same work as app close.
