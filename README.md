@@ -9,6 +9,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 ## Features
 
 - **Start session** and **End session** buttons. Nothing listens and nothing speaks before you press Start. At End, the partner says a short goodbye, then the app saves the summary and learns new facts. You can start a new session without a restart. If you close the app during a session, it saves the same things.
+- The partner greets you by the time of day and by the days since your last session (久しぶり after 3 or more days). Its first question follows up on your last session, for example on an exam you planned.
 - The partner speaks first and talks like a friend: always in casual speech, with a question only when it is curious. After two short answers from you, it moves to a new topic. You can speak politely or casually.
 - Voice detection ends your turn when you stop speaking. A push-to-talk key is optional. You can also type.
 - The partner makes a short sound such as うん right after you speak, then replies. Measured on the test laptop with other programs closed (medians): the sound comes 1.3 seconds after you stop, and the reply after 2.5 seconds. With other programs open and little free RAM, the reply took 3.1 to 7.4 seconds. See [bench/README.md](bench/README.md#reply-time-issue-43).
@@ -70,7 +71,7 @@ The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hana
 
 All files are in `%APPDATA%\hanashi`:
 
-- `sessions/`: one JSON file per session (transcript and summary).
+- `sessions/`: one JSON file per session (transcript, summary with your mood and plans, and the end time).
 - `profile.json`: the facts the partner remembers about you.
 - `mistakes.json`: the count of each error tag.
 
