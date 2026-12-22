@@ -9,7 +9,7 @@ export type AvatarImages = Partial<Record<AvatarSlot, string>> // file names in 
 export type Motion = { group: string; no: number } // Live2D motions have no name, only a place in a group
 export type AvatarMotions = Partial<Record<PartnerState, Motion>>
 // avatarModel: "<folder>/<name>.model3.json" in the models folder; empty: no model yet
-export type Avatar = { avatar: 'placeholder' | 'images' | 'live2d'; avatarImages: AvatarImages; avatarModel: string; avatarMotions: AvatarMotions }
+export type Avatar = { kind: 'placeholder' | 'images' | 'live2d'; avatarImages: AvatarImages; avatarModel: string; avatarMotions: AvatarMotions }
 
 export const isSlot = (v: unknown): v is AvatarSlot => ([...STATES, ...IMAGE_MOODS] as unknown[]).includes(v)
 export const IMAGE_NAME = /^[\w-]+\.(png|webp|gif)$/

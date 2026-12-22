@@ -2,12 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Upload, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { IMAGE_LIMIT_MB, IMAGE_MOODS, STATES as STATE_SLOTS, type Avatar, type AvatarImages, type AvatarSlot } from '../../main/avatar'
-import { STATES } from '../PartnerPanel'
+import { IMAGE_LIMIT_MB, IMAGE_MOODS, STATES, type Avatar, type AvatarImages, type AvatarSlot } from '../../main/avatar'
+import { STATE_LOOKS } from '../PartnerPanel'
 import { api, reason, type Save } from './api'
 import { pill, Section } from './Section'
 
-const stateTiles = STATE_SLOTS.map((slot) => ({ slot, name: STATES[slot].name }))
+const stateTiles = STATES.map((slot) => ({ slot, name: STATE_LOOKS[slot].name }))
 const moodTiles = IMAGE_MOODS.map((slot) => ({ slot, name: slot[0].toUpperCase() + slot.slice(1) }))
 const choice = 'h-auto min-h-10 rounded-[18px]! px-4 text-[13px] font-normal hover:bg-transparent hover:text-ink data-[state=on]:bg-ink data-[state=on]:text-paper'
 
@@ -55,7 +55,7 @@ function ImageTile({ name, file, choose, remove }: TileProps) {
   )
 }
 
-type AvatarSectionProps = { value: Avatar['avatar']; images: AvatarImages; live2d: ReactNode; save: Save; onImages: (images: AvatarImages) => void }
+type AvatarSectionProps = { value: Avatar['kind']; images: AvatarImages; live2d: ReactNode; save: Save; onImages: (images: AvatarImages) => void }
 export function AvatarSection({ value, images, live2d, save, onImages }: AvatarSectionProps) {
   const [error, setError] = useState('')
 
@@ -97,7 +97,7 @@ export function AvatarSection({ value, images, live2d, save, onImages }: AvatarS
           aria-label="Avatar type"
           className="gap-0.5 rounded-[22px] bg-line-soft p-[3px]"
           value={value}
-          onValueChange={(v) => v && save({ avatar: v as Avatar['avatar'] })} // a click on the active button keeps it on
+          onValueChange={(v) => v && save({ avatar: v as Avatar['kind'] })} // a click on the active button keeps it on
         >
           <ToggleGroupItem value="placeholder" className={choice}>Placeholder</ToggleGroupItem>
           <ToggleGroupItem value="images" className={choice}>Images per state</ToggleGroupItem>

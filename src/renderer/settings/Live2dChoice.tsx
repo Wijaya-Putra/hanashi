@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { STATES as STATE_SLOTS, type AvatarMotions, type Motion, type PartnerState } from '../../main/avatar'
-import { STATES } from '../PartnerPanel'
+import { STATES, type AvatarMotions, type Motion, type PartnerState } from '../../main/avatar'
+import { STATE_LOOKS } from '../PartnerPanel'
 import { api, reason, type Save, type Settings } from './api'
 import { pill } from './Section'
 
@@ -74,14 +74,14 @@ export function Live2dChoice({ model, motions, save, onModel }: Live2dChoiceProp
       <div role="status" className="text-[13px] text-red-ink empty:hidden">{error}</div>
       <div>
         <p className="pb-1.5 text-[13px] text-muted-foreground">Motion for each state</p>
-        {STATE_SLOTS.map((state) => {
+        {STATES.map((state) => {
           const none = state === 'listening' ? 'No motion' : 'Same as Listening'
           const saved = loaded?.motions.find((m) => motions[state] && key(m) === key(motions[state]))
           return (
             <div key={state} className="flex items-center gap-3 border-t border-line-soft py-2.5">
-              <div className="w-[130px] text-[13px] font-semibold">{STATES[state].name}</div>
+              <div className="w-[130px] text-[13px] font-semibold">{STATE_LOOKS[state].name}</div>
               <Select value={saved ? key(saved) : 'none'} disabled={!loaded?.motions.length} onValueChange={(v) => setMotion(state, v)}>
-                <SelectTrigger aria-label={`${STATES[state].name} motion`} className="min-h-10 min-w-0 flex-1 rounded-lg border-line-strong bg-card text-[13px] shadow-none">
+                <SelectTrigger aria-label={`${STATE_LOOKS[state].name} motion`} className="min-h-10 min-w-0 flex-1 rounded-lg border-line-strong bg-card text-[13px] shadow-none">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent position="popper">

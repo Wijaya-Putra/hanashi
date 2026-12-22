@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import type { Fact, PartnerFact } from './fact'
+import type { Fact, PartnerFact, Remembered } from './fact'
 
 export type Profile = { facts: Fact[]; partnerFacts: PartnerFact[] }
 
@@ -9,7 +9,7 @@ export type Profile = { facts: Fact[]; partnerFacts: PartnerFact[] }
 export function loadProfile(file: string): Profile {
   if (!existsSync(file)) return { facts: [], partnerFacts: [] }
   const { facts, partnerFacts = [] } = JSON.parse(readFileSync(file, 'utf-8')) as { facts: Fact[]; partnerFacts?: PartnerFact[] }
-  const withId = <T extends PartnerFact>(f: T) => ({ ...f, id: f.id ?? randomUUID() })
+  const withId = <T extends Remembered>(f: T) => ({ ...f, id: f.id ?? randomUUID() })
   return { facts: facts.map(withId), partnerFacts: partnerFacts.map(withId) }
 }
 

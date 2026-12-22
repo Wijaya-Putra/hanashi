@@ -15,7 +15,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 - The partner makes a short sound such as うん right after you speak, then replies. Measured on the test laptop with other programs closed (medians): the sound comes 1.3 seconds after you stop, and the reply after 2.5 seconds. With other programs open and little free RAM, the reply took 3.1 to 7.4 seconds. See [bench/README.md](bench/README.md#reply-time-issue-43).
 - Each reply has a mood (normal, happy, calm, sad, teasing or sleepy). The voice uses its style nearest to the mood, or its first style when it has no such style.
 - A draft correction card under each of your lines: the fixed sentence, one English note, and a grammar tag. Polite and casual forms are both correct.
-- After 20 seconds of silence, the partner checks in once: it asks if you are still there and offers help or a new topic. After 20 more seconds it opens one new topic from its memory of you. Then it waits for you.
+- After 20 seconds of silence, the partner checks in once: it asks if you are still there and offers help or a new topic. After 20 more seconds it opens one new topic from its memory of you. Then it waits for you. Noise and a deleted draft do not count as an answer: the silence time starts again.
 - A partner panel on the Talk screen: the avatar, the partner name, and the state (Listening, Thinking, Speaking, Mic muted or Getting ready).
 - Your own avatar images: one for each state, and optional ones for the mood while the partner speaks. A missing state uses the Listening image, and a missing mood uses the Speaking image. Drop or choose PNG, WebP or GIF files (at most 20 MB each) on the Settings screen. The app copies them, so you can move or delete the originals.
 - Your own Live2D model as the avatar: one motion for each state, the expression with the name of the mood, and a mouth that follows the loudness of the voice. See [Live2D avatar](#live2d-avatar).
@@ -98,7 +98,7 @@ The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hana
 
 All files are in `%APPDATA%\hanashi`:
 
-- `sessions/`: one JSON file per session (transcript, summary with your mood and plans, and the end time).
+- `sessions/`: one JSON file per session (transcript, summary with your mood and plans, the end time, and `toLearn`: lines that still wait for the fact extraction. The next session tries them again).
 - `profile.json`: the facts the partner remembers about you, and the partner facts.
 - `mistakes.json`: the count of each error tag.
 - `avatar/images/`: copies of your avatar images. The app deletes a copy after you replace or remove it.

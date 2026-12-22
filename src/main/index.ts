@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell, type OpenDialogOptions } from 'electron'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Avatar, AvatarImages, AvatarMotions, AvatarSlot } from './avatar'
 import { addImage, deleteImages, deleteModels, hasCore, importCore, importModel, readModelFile, serveAvatar } from './avatarFiles'
@@ -19,12 +20,14 @@ const settingsFile = () => join(app.getPath('userData'), 'settings.json')
 
 // Services the app starts when they are down. Paths are the per-user install folders.
 const programs = join(process.env.LOCALAPPDATA ?? '', 'Programs')
+// Ollama may live on D: to save space on C:; otherwise use its default install folder.
+const ollamaExe = ['D:\\Ollama\\ollama.exe', join(programs, 'Ollama', 'ollama.exe')].find(existsSync) ?? 'ollama'
 const aivisDir = join(programs, 'AivisSpeech', 'AivisSpeech', 'AivisSpeech-Engine')
 // shortcut: whisper.cpp runs from the milestone 1 bench folder (dev only); move it when the app is packaged.
 const whisperDir = join(app.getAppPath(), 'bench', 'bin', 'whispercpp', 'Release')
 const whisperModel = join(app.getAppPath(), 'bench', 'models', 'ggml-large-v3-turbo-q8_0.bin')
 const SERVICES: Service[] = [
-  { name: 'Ollama', url: 'http://127.0.0.1:11434', cmd: join(programs, 'Ollama', 'ollama.exe'), args: ['serve'] },
+  { name: 'Ollama', url: 'http://127.0.0.1:11434', cmd: ollamaExe, args: ['serve'] },
   { name: 'AivisSpeech', url: 'http://127.0.0.1:10101', cmd: join(aivisDir, 'run.exe'), cwd: aivisDir },
   {
     name: 'whisper.cpp',
@@ -69,7 +72,7 @@ app.whenReady().then(() => {
   const settings = () => loadSettings(settingsFile())
   const readAvatar = (): Avatar => {
     const { avatar, avatarImages, avatarModel, avatarMotions } = settings()
-    return { avatar, avatarImages, avatarModel, avatarMotions }
+    return { kind: avatar, avatarImages, avatarModel, avatarMotions }
   }
   let avatar = readAvatar() // what the partner panel shows; a change applies at the next session start
   // The close work runs after the window is gone.
@@ -85,6 +88,7 @@ app.whenReady().then(() => {
     onChange: (t) => send('transcript', t),
     onAudio: (wav, mood) => send('audio', wav, mood),
     onStopAudio: () => send('stopAudio'),
+    onWriting: (on) => send('writing', on),
     onSession: (state) => {
       if (state === 'on') {
         send('avatar', (avatar = readAvatar()))
@@ -120,6 +124,7 @@ app.whenReady().then(() => {
   ipcMain.handle('ready', () => ready) // answers when the services do
   ipcMain.handle('mute', (_e, on: boolean) => engine.mute(on))
   ipcMain.handle('cancelSilence', () => engine.cancelSilence())
+  ipcMain.handle('resumeSilence', () => engine.resumeSilence())
   ipcMain.handle('translate', (_e, i: number) => engine.translate(i))
   ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
   ipcMain.handle('settings', settings)
