@@ -27,7 +27,7 @@ test.each(['"1400"', 'null', 'true', '[1400]', '-1', '0', '399', '5001', '1e999'
 })
 
 test('a bad end-of-turn time keeps the other settings', () => {
-  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800, checkInMs: 20000, personality: DEFAULTS.personality })
+  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800, checkInMs: 20000, model: 'gemma4:e4b', furiganaOnStart: false, personality: DEFAULTS.personality })
 })
 
 test('reads the personality', () => {
@@ -56,4 +56,14 @@ test.each([5000, 45000, 300000])('reads a check-in time of %d ms', (ms) => {
 
 test.each(['"45000"', 'null', '-1', '0', '4999', '300001', '1e999'])('falls back to 20 seconds for a check-in time of %s', (value) => {
   expect(parseSettings(`{"checkInMs":${value}}`).checkInMs).toBe(20000)
+})
+
+test('reads the model; Gemma 4 E4B when missing or bad', () => {
+  expect(parseSettings('{"model":"qwen3.5:4b"}').model).toBe('qwen3.5:4b')
+  for (const text of ['{}', '{"model":""}', '{"model":3}', '{']) expect(parseSettings(text).model).toBe('gemma4:e4b')
+})
+
+test('reads furigana on start; off when missing or bad', () => {
+  expect(parseSettings('{"furiganaOnStart":true}').furiganaOnStart).toBe(true)
+  for (const text of ['{}', '{"furiganaOnStart":false}', '{"furiganaOnStart":"true"}', '{"furiganaOnStart":1}', '{']) expect(parseSettings(text).furiganaOnStart).toBe(false)
 })

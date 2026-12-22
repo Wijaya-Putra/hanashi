@@ -15,13 +15,14 @@ export type Message = { role: string; content: string } // one message to the mo
 class VoiceNotFound extends Error {}
 // Ollama answered, but with an error (for example, the model failed to load).
 class OllamaFailed extends Error {}
+class ModelNotFound extends Error {}
 
 type Voice = { url: string; name: string }
 type Reaction = { text: string; audio: Uint8Array }
 
 type Opts = {
   ollamaUrl: string
-  model: string
+  model: string | (() => string) // a function is read at each session start
   voice?: Voice | (() => Voice) // a function is read at each session start, so a change never applies during a session
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
@@ -29,7 +30,7 @@ type Opts = {
   onStopAudio?: () => void // End during a reply: stop the sound now and drop the audio that waits
   onSession?: (state: SessionState) => void
   now?: () => Date // the current time (default: the real clock)
-  silenceMs?: number // silence after the partner stops talking that brings a check-in, and then a new topic (default 20000)
+  silenceMs?: number | (() => number) // a function is read at each session start: silence after the partner stops talking that brings a check-in, and then a new topic (default 20000)
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
   profileFile?: string // remembered facts about the user; no file means no memory
   mistakeBank?: string // JSON file of grammar tag -> count, filled from the cards
@@ -165,6 +166,8 @@ export class TurnEngine {
   private silence?: NodeJS.Timeout
   private voiceEnd = 0 // time when the last audio sent to the window stops playing
   private voice?: Voice
+  private model: string
+  private silenceMs = 20_000
   private reactions: Reaction[] = [] // made at launch, and again when the voice changes
   private lastReaction?: Reaction
   summary = '' // rolling summary of the lines before `summarized`
@@ -186,6 +189,7 @@ export class TurnEngine {
   private closed = new AbortController() // the close work is over: no more model calls or transcript lines
   constructor(private o: Opts) {
     this.voice = this.readVoice()
+    this.model = this.readModel()
     this.personality = o.personality?.() ?? '' // the window shows the name before the first session
     if (o.profileFile) {
       try {
@@ -244,6 +248,12 @@ export class TurnEngine {
     const oldVoice = this.voice?.name
     this.voice = this.readVoice()
     if (this.voice?.name !== oldVoice) void this.warmUp() // the reactions must have the new voice too
+    const { silenceMs } = this.o
+    this.silenceMs = (typeof silenceMs === 'function' ? silenceMs() : silenceMs) ?? 20_000
+    const oldModel = this.model
+    this.model = this.readModel()
+    // The old model unloads first: the graphics memory has no room for two. The greeting waits in line for it.
+    if (this.model !== oldModel) this.replying = this.replying.then(() => this.unload(oldModel))
     this.personality = this.o.personality?.() ?? ''
     this.o.onPartnerName?.(this.partnerName)
     if (this.ended) this.o.onChange?.([...this.transcript])
@@ -340,8 +350,12 @@ export class TurnEngine {
     if (!running) this.replyCall.abort() // a goodbye that nobody can hear
     await Promise.race([running ?? this.finish(limitMs), new Promise((r) => setTimeout(r, limitMs))])
     this.closed.abort() // a late call would load the model again
+    await this.unload(this.model)
+  }
+
+  private async unload(model: string) {
     try {
-      const body = JSON.stringify({ model: this.o.model, messages: [], keep_alive: 0 })
+      const body = JSON.stringify({ model, messages: [], keep_alive: 0 })
       await fetch(`${this.o.ollamaUrl}/api/chat`, { method: 'POST', signal: AbortSignal.timeout(2000), body })
     } catch {
       // Ollama is down or busy: the model unloads by itself after its keep-loaded time.
@@ -598,8 +612,9 @@ export class TurnEngine {
     const r = await fetch(`${this.o.ollamaUrl}/api/chat`, {
       method: 'POST',
       signal: AbortSignal.any([this.closed.signal, ...(signal ? [signal] : [])]),
-      body: JSON.stringify({ model: this.o.model, stream, think: false, keep_alive: '1h', options: { num_ctx: 4096 }, format, messages }),
+      body: JSON.stringify({ model: this.model, stream, think: false, keep_alive: '1h', options: { num_ctx: 4096 }, format, messages }),
     })
+    if (r.status === 404) throw new ModelNotFound()
     if (!r.ok) throw new OllamaFailed(`HTTP ${r.status}: ${((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'no reason given'}`)
     return r
   }
@@ -631,6 +646,7 @@ export class TurnEngine {
   }
 
   private ollamaError(e: unknown) {
+    if (e instanceof ModelNotFound) return `Ollama: the model "${this.model}" is not installed. Choose another model in Settings, then start a new session.`
     return e instanceof OllamaFailed
       ? `Ollama at ${this.o.ollamaUrl} gave an error (${e.message}). Close other programs that use the graphics card and try again.`
       : `Ollama is not reachable at ${this.o.ollamaUrl} (${(e as Error).message}). Start Ollama and try again.`
@@ -717,7 +733,7 @@ export class TurnEngine {
     this.cancelSilence()
     if (extra?.content === NEW_TOPIC) return
     const next = extra?.content === CHECK_IN ? NEW_TOPIC : CHECK_IN
-    this.silence = setTimeout(() => void this.priority({ role: 'user', content: next }), Math.max(0, this.voiceEnd - Date.now()) + (this.o.silenceMs ?? 20_000))
+    this.silence = setTimeout(() => void this.priority({ role: 'user', content: next }), Math.max(0, this.voiceEnd - Date.now()) + this.silenceMs)
     this.silence.unref?.()
   }
 
@@ -740,6 +756,16 @@ export class TurnEngine {
 
   private readVoice() {
     return typeof this.o.voice === 'function' ? this.o.voice() : this.o.voice
+  }
+
+  private readModel() {
+    return typeof this.o.model === 'function' ? this.o.model() : this.o.model
+  }
+
+  // Settings screen: the names of all models installed in Ollama.
+  async models() {
+    const r = await fetch(`${this.o.ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(5000) })
+    return ((await r.json()) as { models: { name: string }[] }).models.map((m) => m.name)
   }
 
   // Settings screen: the names of all voices installed in AivisSpeech.
