@@ -8,6 +8,8 @@
 
 **New fact**: A fact learned since the learner last opened Memory. After a restart, no fact is new.
 
+**Reaction**: A short neutral sound the partner makes right after the learner speaks, before the reply. It is only a sound: it is never a line of the talk.
+
 **Draft card**: The correction under one learner line. It shows the error type, the fixed sentence and a one-line note, or that the line is natural.
 
 **Check-in**: The one short line the partner says after a long silence from the learner. It asks if the learner is still there and offers help or a new topic. It never repeats or rewords the last question. After a check-in, the partner waits.
