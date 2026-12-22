@@ -37,7 +37,9 @@ const api = (window as unknown as {
     cancelSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
-    settings(): Promise<{ pushToTalk: string; voice: string; endOfTurnMs: number }>
+    settings(): Promise<{ pushToTalk: string; endOfTurnMs: number }>
+    partnerName(): Promise<string>
+    onPartnerName(cb: (name: string) => void): void
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
     facts(): Promise<Fact[]>
@@ -238,7 +240,7 @@ function App() {
   const [furigana, setFurigana] = useState(false)
   const asked = useRef(new Set<number>()) // lines already sent for readings
   const [shown, setShown] = useState(new Set<number>()) // partner lines with the translation open
-  const [partner, setPartner] = useState('') // the voice name is the partner name
+  const [partner, setPartner] = useState('') // from the personality
 
   // With the switch on, each line with kanji gets its readings once.
   useEffect(() => {
@@ -283,7 +285,8 @@ function App() {
     api.onAudio(enqueue)
     api.session().then(follow)
     api.facts().then(setFacts)
-    api.settings().then((s) => setPartner(s.voice))
+    api.onPartnerName(setPartner)
+    api.partnerName().then(setPartner)
     api.onFacts((f, added) => {
       setFacts(f)
       setNewFactIds((n) => newFacts(n, f, added))
@@ -303,7 +306,7 @@ function App() {
           submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
           redemptionMs: endOfTurnMs, // the silence that ends a turn
           ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
-          onSpeechStart: () => void api.cancelSilence(), // a long answer must not get an easier question in the middle
+          onSpeechStart: () => void api.cancelSilence(), // a long answer must not get a check-in in the middle
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
         })
       } catch (e) {
@@ -483,7 +486,7 @@ function App() {
             lang="ja"
             className="h-auto min-w-0 flex-1 border-0 px-0 font-jp text-[17px] shadow-none focus-visible:ring-0 md:text-[17px]"
             value={text}
-            onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get an easier question
+            onChange={(e) => (setText(e.target.value), void api.cancelSilence())} // a slow typist must not get a check-in
             onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && send()} // Enter that picks a kanji (IME) must not send
             placeholder="日本語で入力… (Enter to send)"
           />
