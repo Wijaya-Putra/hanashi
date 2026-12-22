@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('hanashi', {
   ready: () => ipcRenderer.invoke('ready'),
   mute: (on: boolean) => ipcRenderer.invoke('mute', on),
   cancelSilence: () => ipcRenderer.invoke('cancelSilence'),
+  resumeSilence: () => ipcRenderer.invoke('resumeSilence'),
   translate: (i: number) => ipcRenderer.invoke('translate', i),
   furigana: (i: number) => ipcRenderer.invoke('furigana', i),
   settings: () => ipcRenderer.invoke('settings'),
@@ -33,6 +34,7 @@ contextBridge.exposeInMainWorld('hanashi', {
   onPartnerFacts: (cb: (partnerFacts: unknown) => void) => ipcRenderer.on('partnerFacts', (_e, f) => cb(f)),
   onTranscript: (cb: (t: unknown) => void) => ipcRenderer.on('transcript', (_e, t) => cb(t)),
   onSession: (cb: (state: unknown) => void) => ipcRenderer.on('session', (_e, s) => cb(s)),
+  onWriting: (cb: (on: boolean) => void) => ipcRenderer.on('writing', (_e, on) => cb(on)),
   onStopAudio: (cb: () => void) => ipcRenderer.on('stopAudio', () => cb()),
   onAudio: (cb: (wav: Uint8Array, mood: unknown) => void) => ipcRenderer.on('audio', (_e, w, m) => cb(w, m)),
 })

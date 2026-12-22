@@ -5,7 +5,7 @@ import type { Mood } from '../main/mood'
 
 export type { PartnerState }
 
-export const STATES: Record<PartnerState, { label: string; name: string; color: string }> = {
+export const STATE_LOOKS: Record<PartnerState, { label: string; name: string; color: string }> = {
   listening: { label: 'Listening', name: 'Listening', color: 'text-primary' },
   thinking: { label: 'Thinking…', name: 'Thinking', color: 'text-muted-foreground' },
   speaking: { label: 'Speaking', name: 'Speaking', color: 'text-red' },
@@ -14,7 +14,7 @@ export const STATES: Record<PartnerState, { label: string; name: string; color: 
 }
 
 function Placeholder({ state }: { state?: PartnerState }) {
-  const name = state && STATES[state].name
+  const name = state && STATE_LOOKS[state].name
   return (
     <div
       role="img"
@@ -43,7 +43,7 @@ function Images({ images, state, mood }: { images: Avatar['avatarImages']; state
         <img
           key={name}
           src={`avatar://images/${name}`}
-          alt={state ? `Partner, ${STATES[state].name}` : 'Partner'}
+          alt={state ? `Partner, ${STATE_LOOKS[state].name}` : 'Partner'}
           draggable={false}
           onError={() => setBroken((b) => [...b, name])}
           className={`absolute inset-0 size-full rounded-[28px] object-cover ${name === shown ? '' : 'invisible'}`}
@@ -62,15 +62,15 @@ export function PartnerPanel({ state, mood, avatar, name, voice, micOpen }: Part
       <div className="flex w-full max-w-[280px] flex-col items-center gap-3 p-4">
         <div className="relative size-[200px]">
           {state === 'listening' && micOpen && <div className="partner-ring absolute -inset-1.5 rounded-[34px] border-2 border-primary" />}
-          {avatar?.avatar === 'images' ? <Images images={avatar.avatarImages} state={state} mood={mood} /> : <Placeholder state={state} />}
+          {avatar?.kind === 'images' ? <Images images={avatar.avatarImages} state={state} mood={mood} /> : <Placeholder state={state} />}
           {state === 'muted' && (
-            <div className="absolute -right-1.5 -bottom-1.5 flex size-10 items-center justify-center rounded-full border-3 border-paper bg-ink text-white">
+            <div className="absolute -right-1.5 -bottom-1.5 flex size-10 items-center justify-center rounded-full border-3 border-paper bg-ink text-primary-foreground">
               <MicOff aria-hidden="true" className="size-[18px]" />
             </div>
           )}
         </div>
         <div className="max-w-full text-center font-jp text-[18px] font-bold break-words">{name}</div>
-        <div className={`flex min-h-6 items-center gap-2 text-[13px] font-semibold ${state ? STATES[state].color : ''}`}>
+        <div className={`flex min-h-6 items-center gap-2 text-[13px] font-semibold ${state ? STATE_LOOKS[state].color : ''}`}>
           {state === 'listening' && <Ear aria-hidden="true" className="size-4" />}
           {state === 'thinking' && (
             <span aria-hidden="true" className="flex gap-1">
@@ -82,7 +82,7 @@ export function PartnerPanel({ state, mood, avatar, name, voice, micOpen }: Part
               {[10, 16, 8, 14].map((h, i) => <span key={h} className="partner-bar w-[3px] rounded-[2px] bg-current" style={{ height: h, animationDelay: `${i * 0.15}s` }} />)}
             </span>
           )}
-          {state && STATES[state].label}
+          {state && STATE_LOOKS[state].label}
         </div>
       </div>
       {voice && (

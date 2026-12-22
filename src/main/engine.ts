@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
-import { CONFIRM_SESSIONS, Fact, PartnerFact } from './fact'
+import { CONFIRM_SESSIONS, Fact, PartnerFact, Remembered } from './fact'
 import { Mood, MOOD_PROMPT, MoodReader, removeLaterMarks, styleId } from './mood'
 import { loadProfile, saveProfile } from './profile'
 
@@ -29,6 +29,7 @@ type Opts = {
   onAudio?: (wav: Uint8Array, mood?: Mood) => void // one WAV per sentence, in order, with the mood of its reply; a reaction is a WAV of its own, right before the reply, without a mood
   onStopAudio?: () => void // End during a reply: stop the sound now and drop the audio that waits
   onSession?: (state: SessionState) => void
+  onWriting?: (on: boolean) => void // a partner line starts or ends: also a check-in, a new topic and the goodbye
   now?: () => Date // the current time (default: the real clock)
   silenceMs?: number | (() => number) // a function is read at each session start: silence after the partner stops talking that brings a check-in, and then a new topic (default 20000)
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
@@ -72,6 +73,10 @@ const CHECK_IN =
   '（相手はしばらく何も言っていません。友だちのように、まだいるか一言で確かめて、手伝うか、別の話にするか聞いてください。例:「まだいる？難しかった？別の話にする？」前の質問は、くり返さない、言い換えない。）'
 const NEW_TOPIC =
   '（相手はまだ何も言っていません。前の話は終わりにして、新しい話題を一つだけ、短く始めてください。相手について覚えていることや、前に話したことから選んでください。何もなければ、身近でやさしい話題にしてください。）'
+const SHORT_ANSWERS =
+  '（相手の短い答えが二回続きました。短く反応してから、前の話題をやめて、すぐに新しい話題を一つ始めてください。相手について覚えていることや、前に話したことから選んでください。何もなければ、身近でやさしい話題にしてください。答えの短さには何も言わないでください。）'
+// "はい。", "そうです。", "元気です。" A short question is not an answer.
+const isShortAnswer = (text: string) => !/[？?]/.test(text) && text.replace(/[^\p{L}\p{N}]/gu, '').length <= 5
 const PREVIEW = 'こんにちは。今日は何の話をする？' // the sample line of a voice preview
 const REACTIONS = ['うん', 'うんうん', 'へえ'] // neutral, so they also fit sad news
 const CORRECT =
@@ -83,6 +88,7 @@ const SUMMARY_EVERY = 20 // user turns
 const EXTRACT_EVERY = 10 // user turns
 const EXTRACT =
   'List new facts about the learner from these lines the learner said in Japanese: name, home, work, family, hobbies, likes, plans. Return JSON. "facts": a list. Each fact has "text": one short English line, and "quote": the exact words of the learner. Skip facts in the known list. Return an empty list when there is no new fact.'
+const TO_LEARN_LIMIT = 50 // lines of each speaker that wait for a later session; more would not fit in one model call
 const PROFILE_LIMIT = 30 // facts; about 400 tokens in the prompt
 const MERGE =
   'Merge these facts about a learner into one short English line. Return JSON. "text": the merged line. "quote": the most useful source quote of these facts.'
@@ -129,6 +135,9 @@ const RUBY_FORMAT = {
   required: ['parts'],
 }
 
+// An option that is a value or a function that gives it.
+const read = <T extends string | number | object | undefined>(option: T | (() => T)) => (typeof option === 'function' ? option() : option)
+
 // "2026-03-01" in local time
 const localDate = (d: Date) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
 
@@ -137,11 +146,12 @@ const daysBetween = (from: Date, to: Date) => Math.round((new Date(to).setHours(
 
 const gapText = (days: number) => {
   if (days < 0) return '' // the computer clock was moved back
-  if (days === 0) return '相手と最後に話したのは今日です。「また来たね」と言ってください。'
+  if (days === 0) return '相手と最後に話したのは今日です。「また来たね」と言ってください。その時に話したことは、「昨日」ではなく「さっき」や「今日」のことです。'
   return `相手と最後に話したのは${days}日前です。${days >= 3 ? '「久しぶり」と言ってください。' : ''}`
 }
 
-type SessionFile = { transcript?: Line[]; summary?: string; end?: string }
+type ToLearn = { user: string[]; partner: string[] } // lines without a finished fact extraction
+type SessionFile = { transcript?: Line[]; summary?: string; end?: string; toLearn?: ToLearn }
 
 // The end of a saved session. Older files have no "end": the last save is the end, if it is within a day of the start.
 // A later save time means that the file was copied, so the start (the file name) counts.
@@ -161,10 +171,13 @@ export class TurnEngine {
   private finishing?: Promise<void> // the end-session work that runs now
   private closing = false // the app closes: no new session
   private replyCall = new AbortController() // End aborts it: the reply in progress and the replies in line stop
-  private pending: Line[] = [] // user lines that wait for a card
+  private pending: { line: Line; saveOld?: () => void }[] = [] // user lines that wait for a card; saveOld writes the file of an earlier session
   private cardCall?: AbortController
   private silence?: NodeJS.Timeout
   private afterSilence?: string // what the next silence brings; nothing while a reply runs and after the new topic
+  private unheard?: { stop: AbortController; content: string } // a check-in or new topic on its way that the learner did not hear or see yet
+  private shortAnswers = 0 // in a row, since the last new topic
+  private learnerBusy = false // the learner speaks or has a draft: no silence timer
   private muted = false
   private voiceEnd = 0 // time when the last audio sent to the window stops playing
   private voice?: Voice
@@ -181,6 +194,7 @@ export class TurnEngine {
   partnerFacts: PartnerFact[] = [] // what the partner said about itself
   private extracted = 0 // user lines before this transcript index are extracted
   private partnerExtracted = 0 // the same for partner lines
+  private toLearn: ToLearn = { user: [], partner: [] } // from the sessions before this one
   private extractDue = false
   private extractCall?: AbortController
   private summaryCall?: AbortController
@@ -190,8 +204,8 @@ export class TurnEngine {
   private idle = new AbortController() // a reply aborts it: summary, translation and furigana calls stop and run again after the reply
   private closed = new AbortController() // the close work is over: no more model calls or transcript lines
   constructor(private o: Opts) {
-    this.voice = this.readVoice()
-    this.model = this.readModel()
+    this.voice = read(o.voice)
+    this.model = read(o.model)
     this.personality = o.personality?.() ?? '' // the window shows the name before the first session
     if (o.profileFile) {
       try {
@@ -221,12 +235,17 @@ export class TurnEngine {
     if (this.session !== 'off' || this.closing) return
     this.cardCall?.abort()
     this.cardCall = undefined
+    if (this.file && this.pending.length) {
+      const [file, content] = [this.file, this.sessionFile()]
+      for (const p of this.pending) p.saveOld ??= () => this.write(file, content)
+    }
     this.transcript = this.transcript.slice(this.ended)
-    this.pending = []
     this.summary = ''
     this.summarized = this.extracted = this.partnerExtracted = 0
-    this.extractDue = false
+    this.toLearn = { user: [], partner: [] }
     this.replyCall = new AbortController()
+    this.learnerBusy = false
+    this.shortAnswers = 0
     this.endedAt = undefined
     if (this.o.sessionDir) {
       const dir = this.o.sessionDir
@@ -238,22 +257,23 @@ export class TurnEngine {
           try {
             const s = JSON.parse(readFileSync(join(dir, f), 'utf-8')) as SessionFile
             // Only a session where the partner spoke counts for the gap.
-            return [{ summary: s.summary ?? '', end: s.transcript?.some((l) => l.role === 'partner') ? sessionEnd(join(dir, f), s) : undefined }]
+            return [{ summary: s.summary ?? '', toLearn: s.toLearn, end: s.transcript?.some((l) => l.role === 'partner') ? sessionEnd(join(dir, f), s) : undefined }]
           } catch {
             return [] // a broken session file does not stop the app
           }
         })
       this.pastSummaries = sessions.map((s) => s.summary).filter(Boolean).slice(-3)
+      this.toLearn = sessions.at(-1)?.toLearn ?? this.toLearn // the last session has the lines of the ones before it too
       this.lastEnd = sessions.flatMap((s) => (s.end && !isNaN(s.end.getTime()) ? [s.end] : [])).at(-1)
       this.file = join(dir, `${this.now().toISOString().replace(/[:.]/g, '-')}.json`)
     }
+    this.extractDue = this.toLearn.user.length + this.toLearn.partner.length > 0
     const oldVoice = this.voice?.name
-    this.voice = this.readVoice()
+    this.voice = read(this.o.voice)
     if (this.voice?.name !== oldVoice) void this.warmUp() // the reactions must have the new voice too
-    const { silenceMs } = this.o
-    this.silenceMs = (typeof silenceMs === 'function' ? silenceMs() : silenceMs) ?? 20_000
+    this.silenceMs = read(this.o.silenceMs) ?? 20_000
     const oldModel = this.model
-    this.model = this.readModel()
+    this.model = read(this.o.model)
     // The old model unloads first: the graphics memory has no room for two. The greeting waits in line for it.
     if (this.model !== oldModel) this.replying = this.replying.then(() => this.unload(oldModel))
     this.personality = this.o.personality?.() ?? ''
@@ -293,7 +313,8 @@ export class TurnEngine {
     this.setSession('ending')
     this.endedAt = this.now()
     this.save()
-    this.cancelSilence()
+    clearTimeout(this.silence)
+    this.unheard = undefined
     this.replyCall.abort()
     this.voiceEnd = 0
     this.o.onStopAudio?.()
@@ -307,32 +328,38 @@ export class TurnEngine {
   // A spoken line brings a reaction before its reply; a typed line does not.
   async say(text: string, spoken = false) {
     if (this.session !== 'on') return
-    this.cancelSilence()
+    this.learnerBusy = false // the draft or the speech is now a line
+    clearTimeout(this.silence)
     const line: Line = { role: 'user', text }
     // A session counts for fact confirmation only when the user talks: at the first user line, every fact is one session older.
-    if (!this.transcript.some((l) => l.role === 'user') && this.facts.length) this.setFacts(this.facts.map((f) => ({ ...f, sessions: f.sessions + 1 })))
+    if (!this.talked() && this.facts.length) this.setFacts(this.facts.map((f) => ({ ...f, sessions: f.sessions + 1 })))
     this.push(line)
-    this.pending.push(line)
+    this.pending.push({ line })
     const turns = this.transcript.filter((l) => l.role === 'user').length
     if (turns % EXTRACT_EVERY === 0) this.extractDue = true
-    await this.priority(undefined, spoken)
+    this.shortAnswers = isShortAnswer(text) ? this.shortAnswers + 1 : 0
+    const newTopic = this.shortAnswers === 2
+    if (newTopic) this.shortAnswers = 0
+    await this.priority(newTopic ? { role: 'user', content: SHORT_ANSWERS } : undefined, spoken)
     if (turns % SUMMARY_EVERY === 0 && this.session === 'on') void this.summarize()
   }
 
   // A reply goes first. Ollama runs one request at a time, so running idle calls stop and run again after the reply.
   // Replies wait in line, so a line said during the check-in gets its reply after the check-in.
   // The reaction waits in the same line, so it always comes right before its own reply. With no reply in line it plays at once.
-  private async priority(extra?: Message, spoken = false) {
+  private async priority(extra?: Message, spoken = false, stop?: AbortSignal) {
     this.cardCall?.abort()
     this.cardCall = undefined
     this.extractCall?.abort()
     this.idle.abort()
     this.idle = new AbortController()
     const { signal } = this.replyCall
-    const r = (this.replying = this.replying.then(() => {
-      if (signal.aborted) return
+    const r = (this.replying = this.replying.then(async () => {
+      if (signal.aborted || stop?.aborted) return
       const reaction = spoken ? this.react() : undefined
-      return this.reply(signal, extra, reaction)
+      this.o.onWriting?.(true)
+      await this.reply(signal, extra, reaction, stop)
+      this.o.onWriting?.(false)
     }))
     await r
     if (this.replying !== r) return // a newer reply in line starts the idle work after it
@@ -394,11 +421,12 @@ export class TurnEngine {
     await this.learnFacts(upTo, ctl.signal).catch(failed)
     if (!ctl.signal.aborted) await this.learnPartnerFacts(upTo, ctl.signal).catch(failed)
     if (!ctl.signal.aborted) this.extractDue = false
+    this.save() // the lines that wait for an extraction changed
     if (this.extractCall === ctl) this.extractCall = undefined
   }
 
   private async learnFacts(upTo: number, signal: AbortSignal) {
-    const lines = this.transcript.slice(this.extracted, upTo).filter((l) => l.role === 'user').map((l) => l.text)
+    const lines = this.unlearned(upTo).user
     if (lines.length) {
       const known = this.facts.map((f) => f.text).join('\n')
       const messages = [{ role: 'system', content: `${EXTRACT}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
@@ -408,29 +436,43 @@ export class TurnEngine {
       this.setFacts(next, fresh.filter((f) => next.includes(f)))
     }
     this.extracted = upTo
+    this.toLearn.user = []
   }
 
   // A separate call that sees only the partner lines, so the two lists never mix.
   private async learnPartnerFacts(upTo: number, signal: AbortSignal) {
-    const lines = this.transcript.slice(this.partnerExtracted, upTo).filter((l) => l.role === 'partner').map((l) => l.text)
-    // A launch without talk keeps nothing.
-    if (lines.length && this.transcript.some((l) => l.role === 'user')) {
+    const lines = this.unlearned(upTo).partner
+    if (lines.length) {
       const known = [this.personality, ...this.partnerFacts.map((f) => f.text)].join('\n')
       const messages = [{ role: 'system', content: `${EXTRACT_PARTNER}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
       const { partnerFacts } = JSON.parse(await this.chat(messages, PARTNER_FACTS_FORMAT, signal)) as { partnerFacts: PartnerFact[] }
       const fresh: PartnerFact[] = partnerFacts.filter((f) => f.text && f.quote).map((f) => ({ id: randomUUID(), text: f.text, quote: f.quote }))
       this.setPartnerFacts(await this.mergeOldest(() => this.partnerFacts, fresh, PARTNER_PROFILE_LIMIT, MERGE_PARTNER, signal, (m) => m))
     }
-    this.partnerExtracted = upTo
+    if (this.talked()) this.partnerExtracted = upTo
+    this.toLearn.partner = []
+  }
+
+  private talked() {
+    return this.transcript.some((l) => l.role === 'user')
+  }
+
+  // The lines that the next extraction reads. The session file keeps them, so a later session, also after a restart, tries them again.
+  private unlearned(upTo = this.transcript.length): ToLearn {
+    const lines = (role: Line['role'], from: number) => this.transcript.slice(from, upTo).filter((l) => l.role === role).map((l) => l.text)
+    return {
+      user: [...this.toLearn.user, ...lines('user', this.extracted)],
+      partner: [...this.toLearn.partner, ...(this.talked() ? lines('partner', this.partnerExtracted) : [])], // a launch without talk keeps nothing
+    }
   }
 
   // The list with the fresh facts. Over the limit, the oldest facts become one. The profile changes only when the merge succeeds, so no fact is lost.
-  private async mergeOldest<T extends PartnerFact>(current: () => T[], fresh: T[], limit: number, prompt: string, signal: AbortSignal, merged: (m: PartnerFact, old: T[]) => T) {
+  private async mergeOldest<T extends Remembered>(current: () => T[], fresh: T[], limit: number, prompt: string, signal: AbortSignal, merged: (m: Remembered, old: T[]) => T) {
     const all = [...current(), ...fresh]
     if (all.length <= limit) return all
     const old = all.slice(0, all.length - limit + 1)
     const merge = [{ role: 'system', content: prompt }, { role: 'user', content: old.map((f) => `${f.text} (「${f.quote}」)`).join('\n') }]
-    const m = JSON.parse(await this.chat(merge, FACT_FORMAT, signal)) as PartnerFact
+    const m = JSON.parse(await this.chat(merge, FACT_FORMAT, signal)) as Remembered
     if (!m.text || !m.quote) throw new Error('incomplete merge')
     // An edit or delete during the merge call wins: an old fact that changed means a merge of stale text, so try again later.
     if (old.some((f) => !fresh.includes(f) && !current().includes(f))) throw new Error('facts changed during the merge')
@@ -489,7 +531,17 @@ export class TurnEngine {
 
   // Text only, written after every change, so a crash loses nothing. During the session, "end" is the time of the last change.
   private save() {
-    if (this.file) writeFileSync(this.file, JSON.stringify({ transcript: this.transcript, summary: this.summary, end: this.endedAt ?? this.now() }, null, 2))
+    if (this.file) this.write(this.file, this.sessionFile())
+  }
+
+  private write(file: string, content: object) {
+    writeFileSync(file, JSON.stringify(content, null, 2))
+  }
+
+  private sessionFile() {
+    const { user, partner } = this.unlearned()
+    const toLearn = this.o.profileFile && user.length + partner.length ? { user: user.slice(-TO_LEARN_LIMIT), partner: partner.slice(-TO_LEARN_LIMIT) } : undefined
+    return { transcript: this.transcript, summary: this.summary, end: this.endedAt ?? this.now(), toLearn }
   }
 
   // Speech in: 16 kHz mono samples from voice detection. The WAV stays in memory; no audio file is written.
@@ -507,9 +559,11 @@ export class TurnEngine {
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
       text = ((await r.json()) as { text: string }).text.trim()
     } catch (e) {
-      return this.note(`whisper.cpp is not reachable at ${this.o.whisperUrl} (${(e as Error).message}). Start whisper-server and try again.`)
+      this.note(`whisper.cpp is not reachable at ${this.o.whisperUrl} (${(e as Error).message}). Start whisper-server and try again.`)
+      text = ''
     }
-    if (!text || talk !== this.replyCall) return // no words, or the session ended in between
+    if (talk !== this.replyCall) return // the session ended in between
+    if (!text) return this.resumeSilence() // no words
     await this.say(text, true)
   }
 
@@ -523,23 +577,45 @@ export class TurnEngine {
     return next.text
   }
 
-  // The user started to speak: no check-in or new topic now.
+  // The learner started to speak or type: no check-in or new topic now, until a line comes or resumeSilence().
   cancelSilence() {
-    clearTimeout(this.silence)
+    this.learnerBusy = true
+    this.stopSilence()
+  }
+
+  // No line came of it (noise, no words, a deleted draft): the whole silence counts again, at the same step.
+  resumeSilence() {
+    this.learnerBusy = false
+    this.waitForSilence()
   }
 
   // Muted: no check-in and no new topic. Unmute counts the whole silence again. The learner can still type.
   mute(on: boolean) {
     this.muted = on
-    this.cancelSilence()
-    if (!on) this.waitForSilence()
+    if (on) this.stopSilence()
+    this.resumeSilence() // the speech so far is dropped
+  }
+
+  // Stops the timer, and a check-in or new topic on its way. One that the learner already hears goes on.
+  // It never stops a reply to the learner.
+  private stopSilence() {
+    clearTimeout(this.silence)
+    if (!this.unheard) return
+    this.unheard.stop.abort()
+    this.afterSilence = this.unheard.content // the same step comes again after the next silence
+    this.unheard = undefined
   }
 
   // Silence counts from the end of the partner voice.
   private waitForSilence() {
-    const next = this.afterSilence
-    if (!next || this.muted || this.session !== 'on') return
-    this.silence = setTimeout(() => void this.priority({ role: 'user', content: next }), Math.max(0, this.voiceEnd - Date.now()) + this.silenceMs)
+    clearTimeout(this.silence)
+    const content = this.afterSilence
+    if (!content || this.muted || this.learnerBusy || this.session !== 'on') return
+    this.silence = setTimeout(() => {
+      const stop = new AbortController()
+      this.unheard = { stop, content }
+      void this.priority({ role: 'user', content }, false, stop.signal)
+    }, Math.max(0, this.voiceEnd - Date.now()) + this.silenceMs)
     this.silence.unref?.()
   }
 
@@ -590,13 +666,14 @@ export class TurnEngine {
     if (this.cardCall) return
     const ctl = (this.cardCall = new AbortController())
     while (this.pending.length && !ctl.signal.aborted) {
-      const line = this.pending[0]
+      const { line, saveOld } = this.pending[0]
       try {
         const messages = [{ role: 'system', content: CORRECT }, { role: 'user', content: line.text }]
         const card = JSON.parse(await this.chat(messages, CARD_FORMAT, ctl.signal)) as Card
         if (!card.fixed || !card.note || !card.tag) throw new Error('incomplete card')
         line.card = card
-        this.changed()
+        if (saveOld) saveOld()
+        else this.changed()
         if (card.tag !== 'OK') this.bank(card.tag)
       } catch {
         if (ctl.signal.aborted) return // the line stays in pending for the next run
@@ -706,8 +783,10 @@ export class TurnEngine {
   }
 
   // The history is read when the reply starts, so a reply that waited in line sees the replies before it.
-  private async reply(signal: AbortSignal, extra?: Message, reaction?: string) {
-    this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
+  // end: End stops it, and the text so far stays. stop: a check-in or new topic that nobody heard yet leaves no line.
+  private async reply(end: AbortSignal, extra?: Message, reaction?: string, stop?: AbortSignal) {
+    const signal = stop ? AbortSignal.any([end, stop]) : end
+    clearTimeout(this.silence) // a silence timer of an earlier reply must not fire during this one
     this.afterSilence = undefined
     let written = ''
     const mood = new MoodReader()
@@ -729,6 +808,8 @@ export class TurnEngine {
     } catch (e) {
       failed = e
     }
+    if (stop?.aborted) return
+    this.unheard = undefined // the line shows now
     // After a failure the text so far stays: its complete sentences are already on the way to the voice.
     const text = clean(written)
     if (text || !failed) this.push({ role: 'partner', text, ...(mood.mood && { mood: mood.mood }) })
@@ -748,7 +829,6 @@ export class TurnEngine {
     }
     if (failed || this.session !== 'on') return
     // First a check-in, then one new topic; after it the partner waits for the user.
-    this.cancelSilence()
     if (extra?.content === NEW_TOPIC) return
     this.afterSilence = extra?.content === CHECK_IN ? NEW_TOPIC : CHECK_IN
     this.waitForSilence()
@@ -771,13 +851,6 @@ export class TurnEngine {
     }
   }
 
-  private readVoice() {
-    return typeof this.o.voice === 'function' ? this.o.voice() : this.o.voice
-  }
-
-  private readModel() {
-    return typeof this.o.model === 'function' ? this.o.model() : this.o.model
-  }
 
   // Settings screen: the names of all models installed in Ollama.
   async models() {
@@ -829,6 +902,7 @@ export class TurnEngine {
   // The window plays each WAV after the one before it, so the end moves by the WAV length.
   private play(audio: Uint8Array, mood?: Mood) {
     const ms = audio.length > 44 ? ((audio.length - 44) / Buffer.from(audio).readUInt32LE(28)) * 1000 : 0
+    this.unheard = undefined
     this.voiceEnd = Math.max(this.voiceEnd, Date.now()) + ms
     this.o.onAudio?.(audio, mood)
   }
