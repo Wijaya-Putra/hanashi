@@ -415,7 +415,7 @@ test("an unknown voice name lists the available voices", async () => {
   });
   await e.start();
   voice.close();
-  expect(e.transcript[1].text).toMatch(/NoSuchVoice.*まお.*コハク.*settings\.json/);
+  expect(e.transcript[1].text).toMatch(/NoSuchVoice.*まお.*コハク.*in Settings/);
 });
 
 test("emoji and markdown marks are removed from the reply", async () => {
@@ -1718,4 +1718,49 @@ test.each([
   const e = new TurnEngine({ ollamaUrl: await fakeOllama([reply]), model: "x" });
   await e.start();
   expect(e.transcript).toEqual([{ role: "partner", text }]);
+});
+
+test("a new voice applies at the next session start, not during a session, also for the reactions", async () => {
+  let name = "コハク";
+  const voice = await fakeVoice();
+  const whisper = await fakeWhisper("元気です。");
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["やあ！", "いいね。", "またね！", "また来たね！"]),
+    model: "x",
+    voice: () => ({ url: voice.url, name }),
+    whisperUrl: whisper.url,
+  });
+  const used = () => new Set(voice.calls.splice(0).filter((c) => c.startsWith("/synthesis")));
+  await e.warmUp();
+  await e.start();
+  name = "まお";
+  await e.hear(new Float32Array(1600));
+  await e.end();
+  expect(used()).toEqual(new Set(["/synthesis?speaker=9"]));
+  voice.spoken.length = 0;
+  await e.start();
+  await vi.waitFor(() => expect([...voice.spoken].sort()).toEqual(["うん", "うんうん", "へえ", "また来たね！"].sort()));
+  await vi.waitFor(() => expect(voice.calls.filter((c) => c.startsWith("/synthesis"))).toHaveLength(4));
+  e.cancelSilence();
+  voice.close();
+  whisper.close();
+  expect(used()).toEqual(new Set(["/synthesis?speaker=7"]));
+});
+
+test("the voice list has every installed voice, and a preview speaks with the asked voice outside the talk", async () => {
+  const voice = await fakeVoice((text) => text);
+  const heard: unknown[] = [];
+  const e = new TurnEngine({ ollamaUrl: "http://127.0.0.1:1", model: "x", voice: { url: voice.url, name: "コハク" }, onAudio: (w) => heard.push(w) });
+  expect(await e.voices()).toEqual(["まお", "コハク"]);
+  const wav = await e.previewVoice("まお");
+  voice.close();
+  expect(Buffer.from(wav).toString()).toBe(voice.spoken[0]);
+  expect(voice.calls.at(-1)).toBe("/synthesis?speaker=7");
+  expect(heard).toEqual([]);
+  expect(e.transcript).toEqual([]);
+});
+
+test("the voice list fails when AivisSpeech is down", async () => {
+  const e = new TurnEngine({ ollamaUrl: "http://127.0.0.1:1", model: "x", voice: { url: "http://127.0.0.1:1", name: "コハク" } });
+  await expect(e.voices()).rejects.toThrow();
 });

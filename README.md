@@ -55,13 +55,13 @@ If Ollama gives an error, close Chrome and other programs that use the graphics 
 
 ## Settings
 
-The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. It reads the file at launch, and `personality` again at each session start.
+The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. You can change `personality` and `voice` on the **Settings** screen, which saves each change to this file at once. They apply from the next session. For the other fields, edit the file and restart the app. The screen keeps every field that it does not show. If the file is not valid JSON, the app uses the defaults, and the next save keeps the old text in `settings.json.broken`.
 
 ```json
 { "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800, "checkInMs": 20000, "personality": "Name: ハル\nLikes: good food, video games" }
 ```
 
-- `voice`: the AivisSpeech speaker name, `まお` or `コハク`.
+- `voice`: the name of a voice installed in AivisSpeech, for example `まお` or `コハク`. The Settings screen lists them all, with a preview.
 - `pushToTalk`: a key code such as `"F2"`. Empty means voice detection alone ends a turn.
 - `endOfTurnMs`: how long the app waits after you stop speaking before it ends your turn, in milliseconds. The default is `800` (0.8 seconds). Raise it, for example to `1400`, if the app cuts you off while you think of a word. A higher value makes every reply start later. It must be a number from `400` to `5000`; any other value gives the default. Push-to-talk ignores it. If your `settings.json` does not have this field, add it.
 - `checkInMs`: how long the partner waits in silence before it checks in, in milliseconds, counted from the end of its voice. The same time passes again before it opens a new topic. The default is `20000` (20 seconds). It must be a number from `5000` to `300000`; any other value gives the default.
@@ -86,7 +86,7 @@ npm run build
 ```
 
 - `src/main/`: the Electron main process. `engine.ts` is the turn engine: one seam that tests drive with fake Ollama, whisper.cpp, and AivisSpeech servers.
-- `src/renderer/`: the React window (transcript, cards, Memory screen).
+- `src/renderer/`: the React window (transcript, cards, Memory screen). `settings/` has the Settings screen, with one file for each section.
 - `src/renderer/components/ui/`: [shadcn/ui](https://ui.shadcn.com) components. Use one of these for each control. Add a new one with `npx shadcn@latest add <name>`. Then check that it imports `cn` from `@/lib/utils`: the tool can install an npm package called `cn` by mistake. The design colors are in `src/renderer/style.css` under the shadcn/ui names (`primary`, `muted-foreground`, `border`).
 - `bench/`: the milestone 1 go/no-go benchmark and the reply time measurement. See [bench/README.md](bench/README.md).
 

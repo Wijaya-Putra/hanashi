@@ -22,7 +22,7 @@ type Reaction = { text: string; audio: Uint8Array }
 type Opts = {
   ollamaUrl: string
   model: string
-  voice?: Voice
+  voice?: Voice | (() => Voice) // a function is read at each session start, so a change never applies during a session
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order; a reaction is a WAV of its own, right before the reply
@@ -54,6 +54,7 @@ const CHECK_IN =
   '（相手はしばらく何も言っていません。友だちのように、まだいるか一言で確かめて、手伝うか、別の話にするか聞いてください。例:「まだいる？難しかった？別の話にする？」前の質問は、くり返さない、言い換えない。）'
 const NEW_TOPIC =
   '（相手はまだ何も言っていません。前の話は終わりにして、新しい話題を一つだけ、短く始めてください。相手について覚えていることや、前に話したことから選んでください。何もなければ、身近でやさしい話題にしてください。）'
+const PREVIEW = 'こんにちは。今日は何の話をする？' // the sample line of a voice preview
 const REACTIONS = ['うん', 'うんうん', 'へえ'] // neutral, so they also fit sad news
 const CORRECT =
   'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
@@ -122,7 +123,8 @@ export class TurnEngine {
   private cardCall?: AbortController
   private silence?: NodeJS.Timeout
   private voiceEnd = 0 // time when the last audio sent to the window stops playing
-  private reactions: Reaction[] = [] // made at launch
+  private voice?: Voice
+  private reactions: Reaction[] = [] // made at launch, and again when the voice changes
   private lastReaction?: Reaction
   summary = '' // rolling summary of the lines before `summarized`
   private summarized = 0
@@ -140,6 +142,7 @@ export class TurnEngine {
   private idle = new AbortController() // a reply aborts it: summary, translation and furigana calls stop and run again after the reply
   private closed = new AbortController() // the close work is over: no more model calls or transcript lines
   constructor(private o: Opts) {
+    this.voice = this.readVoice()
     this.personality = o.personality?.() ?? '' // the window shows the name before the first session
     if (o.profileFile) {
       try {
@@ -192,6 +195,9 @@ export class TurnEngine {
         .slice(-3)
       this.file = join(dir, `${(this.o.now?.() ?? new Date()).toISOString().replace(/[:.]/g, '-')}.json`)
     }
+    const oldVoice = this.voice?.name
+    this.voice = this.readVoice()
+    if (this.voice?.name !== oldVoice) void this.warmUp() // the reactions must have the new voice too
     this.personality = this.o.personality?.() ?? ''
     this.o.onPartnerName?.(this.partnerName)
     if (this.ended) this.o.onChange?.([...this.transcript])
@@ -650,8 +656,8 @@ export class TurnEngine {
         role: 'error',
         text:
           e instanceof VoiceNotFound
-            ? `AivisSpeech: ${e.message}. Change "voice" in settings.json and restart the app.`
-            : `AivisSpeech voice failed at ${this.o.voice?.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
+            ? `AivisSpeech: ${e.message}. Choose another voice in Settings, then start a new session.`
+            : `AivisSpeech voice failed at ${this.voice?.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
       })
     }
     if (failed || this.session !== 'on') return
@@ -666,21 +672,41 @@ export class TurnEngine {
   // Launch: make the reactions. This also loads the voice, because AivisSpeech loads it at the first synthesis.
   // A failure stays silent: the first spoken line shows the error if the voice is still down.
   async warmUp() {
-    const v = this.o.voice
+    const v = this.voice
     if (!v) return
+    const made: Reaction[] = (this.reactions = []) // a warm-up of the old voice that still runs fills only its own list
     try {
       const id = await this.voiceId(v)
       for (const text of REACTIONS) {
         // One failed reaction is left out; the others still play.
-        await this.synthesize(v, id, text).then((audio) => this.reactions.push({ text, audio }), () => {})
+        await this.synthesize(v, id, text).then((audio) => made.push({ text, audio }), () => {})
       }
     } catch {
       // The talk works without reactions. The first line loads the voice instead.
     }
   }
 
+  private readVoice() {
+    return typeof this.o.voice === 'function' ? this.o.voice() : this.o.voice
+  }
+
+  // Settings screen: the names of all voices installed in AivisSpeech.
+  async voices() {
+    return (await this.speakers(this.voice!, AbortSignal.timeout(5000))).map((s) => s.name)
+  }
+
+  // Settings screen: a sample line in any installed voice. The talk does not change.
+  async previewVoice(name: string) {
+    const v = { ...this.voice!, name }
+    return this.synthesize(v, await this.voiceId(v), PREVIEW)
+  }
+
+  private async speakers(v: Voice, signal?: AbortSignal) {
+    return (await (await fetch(`${v.url}/speakers`, { signal })).json()) as { name: string; styles: { name: string; id: number }[] }[]
+  }
+
   private async voiceId(v: Voice, mood?: Mood, signal?: AbortSignal) {
-    const speakers = (await (await fetch(`${v.url}/speakers`, { signal })).json()) as { name: string; styles: { name: string; id: number }[] }[]
+    const speakers = await this.speakers(v, signal)
     const sp = speakers.find((s) => s.name === v.name)
     if (!sp) throw new VoiceNotFound(`voice "${v.name}" is not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
     return styleId(sp.styles, mood)
@@ -696,7 +722,7 @@ export class TurnEngine {
 
   // Speaks one sentence. Returns the voice id for the next one.
   private async speak(sentence: string, signal: AbortSignal, mood?: Mood, id?: number) {
-    const v = this.o.voice
+    const v = this.voice
     if (!v) return
     id ??= await this.voiceId(v, mood, signal)
     const audio = await this.synthesize(v, id, sentence, signal)
