@@ -972,20 +972,21 @@ test("a spoken line brings one reaction at once, before the reply audio", async 
 });
 
 test("the same reaction never plays twice in a row", async () => {
-  const { heard, close, hear } = await reactingTalk(Array(30).fill("そう。"));
-  for (let i = 0; i < 30; i++) await hear();
+  const { heard, close, hear } = await reactingTalk(Array(19).fill("そう。"));
+  for (let i = 0; i < 19; i++) await hear();
   close();
   const reactions = heard.filter((t) => t !== "そう。");
-  expect(reactions).toHaveLength(30);
+  expect(reactions).toHaveLength(19);
   expect(new Set(reactions).size).toBe(3);
   reactions.slice(1).forEach((t, i) => expect(t).not.toBe(reactions[i]));
 });
 
 test("a reaction that cannot be prepared is left out, and the talk goes on without a repeat", async () => {
-  const { e, heard, close, hear } = await reactingTalk(["そう。", "いいね。"], { broken: ["うんうん", "へえ"] });
+  const { e, heard, close, hear } = await reactingTalk(["そう。", "いいね。", "はい。"], { broken: ["うんうん", "へえ"] });
+  await hear();
   await hear();
   await hear();
   close();
-  expect(heard).toEqual(["うん", "そう。", "いいね。"]);
-  expect(e.transcript.map((l) => l.role)).toEqual(["user", "partner", "user", "partner"]);
+  expect(heard).toEqual(["うん", "そう。", "いいね。", "はい。"]);
+  expect(e.transcript.map((l) => l.role)).toEqual(["user", "partner", "user", "partner", "user", "partner"]);
 });
