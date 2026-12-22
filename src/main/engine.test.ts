@@ -626,6 +626,29 @@ test("the partner prompt includes the top 3 error tags from the mistake bank", a
   expect(system).not.toContain("particle に");
 });
 
+test("the partner prompt asks for the tone of a friend", async () => {
+  const { e, close, hear } = await reactingTalk(["やっほー！", "いいね！"]);
+  await e.start();
+  await hear();
+  close();
+  const prompt = replyPrompt();
+  expect(prompt).toContain("いつもタメ口"); // casual speech, also after a polite line
+  expect(prompt).not.toMatch(/丁寧さ.*合わせて/);
+  for (const word of ["いいね", "まじで"]) expect(prompt).toContain(word);
+  expect(prompt).toContain("本当に知りたい時だけ"); // a question only when curious
+  expect(prompt).not.toContain("もっと詳しく聞いて");
+  expect(prompt).toMatch(/短い答えが二回続いたら.*覚えていること.*新しい話題/);
+  expect(prompt).toMatch(/生活や気分.*日本語の勉強.*聞かないで/);
+});
+
+test("the draft card prompt says that casual forms are not mistakes", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["いいね！"]), model: "x" });
+  await e.say("元気です。");
+  await vi.waitFor(() => expect(e.transcript[0].card).toBeDefined());
+  const prompt = requests.find((r) => r.format)!.messages[0].content;
+  expect(prompt).toMatch(/Casual forms .*are correct: never change them to polite forms/);
+});
+
 test("a tap on a partner line shows an English translation, without a new turn", async () => {
   const e = new TurnEngine({
     ollamaUrl: await fakeOllama(["こんにちは！お名前は？", "Hello! What is your name?"]),
@@ -1090,6 +1113,33 @@ test("a spoken line brings one reaction at once, before the reply audio", async 
   close();
   expect(first).toEqual([expect.stringMatching(/^(うん|うんうん|へえ)$/)]);
   expect(heard.slice(1)).toEqual(["いいですね。", "どこですか？"]);
+});
+
+test("a reply does not repeat the reaction that just played", async () => {
+  const after = async (reaction: string, reply: string) => {
+    const { e, heard, close, hear } = await reactingTalk([reply], { broken: ["うん", "うんうん", "へえ"].filter((r) => r !== reaction) });
+    await hear();
+    close();
+    server!.close();
+    expect(heard[0]).toBe(reaction);
+    expect(heard.slice(1).join("")).toBe(e.transcript[1].text);
+    return e.transcript[1].text;
+  };
+  expect(await after("へえ", "へえ、ラーメン！いいね。")).toBe("ラーメン！いいね。");
+  expect(await after("へえ", "へぇー！まじで？")).toBe("まじで？");
+  expect(await after("うんうん", "うん、いいね。")).toBe("いいね。");
+  expect(await after("へえ", "[happy] へえ、ラーメン！")).toBe("ラーメン！"); // the mood mark comes first
+  // Another word, a word that only starts the same, and a reply with nothing else stay.
+  expect(await after("うん", "へえ、ラーメン！")).toBe("へえ、ラーメン！");
+  expect(await after("うん", "うんどうが好き！")).toBe("うんどうが好き！");
+  expect(await after("うん", "うん。")).toBe("うん。");
+});
+
+test("a typed line has no reaction, so its reply keeps its first word", async () => {
+  const { e, heard, close } = await reactingTalk(["へえ、ラーメン！"]);
+  await e.say("ラーメンを食べた。");
+  close();
+  expect(heard).toEqual(["へえ、ラーメン！"]);
 });
 
 test("the same reaction never plays twice in a row", async () => {
