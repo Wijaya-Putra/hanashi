@@ -22,7 +22,7 @@ type Opts = {
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order; a reaction is a WAV of its own, right before the reply
-  silenceMs?: number // silence after the partner stops talking that brings an easier question (default 8000)
+  silenceMs?: number // silence after the partner stops talking that brings a check-in, and then a new topic (default 20000)
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
   profileFile?: string // remembered facts about the user; no file means no memory
   mistakeBank?: string // JSON file of grammar tag -> count, filled from the cards
@@ -32,7 +32,10 @@ type Opts = {
 const SYSTEM =
   'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。'
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
-const EASIER = '（相手は答えられませんでした。前の質問より、もっとやさしくて短い質問を一つだけしてください。）'
+const CHECK_IN =
+  '（相手はしばらく何も言っていません。友だちのように、まだいるか一言で確かめて、手伝うか、別の話にするか聞いてください。例:「まだいる？難しかった？別の話にする？」前の質問は、くり返さない、言い換えない。）'
+const NEW_TOPIC =
+  '（相手はまだ何も言っていません。前の話は終わりにして、新しい話題を一つだけ、短く始めてください。相手について覚えていることや、前に話したことから選んでください。何もなければ、身近でやさしい話題にしてください。）'
 const REACTIONS = ['うん', 'うんうん', 'へえ'] // neutral, so they also fit sad news
 const CORRECT =
   'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
@@ -153,7 +156,7 @@ export class TurnEngine {
   }
 
   // A reply goes first. Ollama runs one request at a time, so running idle calls stop and run again after the reply.
-  // Replies wait in line, so a line said during the silence question gets its reply after that question.
+  // Replies wait in line, so a line said during the check-in gets its reply after the check-in.
   // The reaction waits in the same line, so it always comes right before its own reply. With no reply in line it plays at once.
   private async priority(extra?: Message, spoken = false) {
     this.cardCall?.abort()
@@ -288,7 +291,7 @@ export class TurnEngine {
     this.play(next)
   }
 
-  // The user started to speak: no easier question now.
+  // The user started to speak: no check-in or new topic now.
   cancelSilence() {
     clearTimeout(this.silence)
   }
@@ -487,10 +490,11 @@ export class TurnEngine {
       })
     }
     if (failed) return
-    // Silence counts from the end of the partner voice. One easier question per silence; after it the partner waits for the user.
+    // Silence counts from the end of the partner voice. First a check-in, then one new topic; after it the partner waits for the user.
     this.cancelSilence()
-    if (extra?.content === EASIER) return
-    this.silence = setTimeout(() => void this.priority({ role: 'user', content: EASIER }), Math.max(0, this.voiceEnd - Date.now()) + (this.o.silenceMs ?? 8000))
+    if (extra?.content === NEW_TOPIC) return
+    const next = extra?.content === CHECK_IN ? NEW_TOPIC : CHECK_IN
+    this.silence = setTimeout(() => void this.priority({ role: 'user', content: next }), Math.max(0, this.voiceEnd - Date.now()) + (this.o.silenceMs ?? 20_000))
     this.silence.unref?.()
   }
 

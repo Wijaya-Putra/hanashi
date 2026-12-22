@@ -12,7 +12,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 - Voice detection ends your turn when you stop speaking. A push-to-talk key is optional. You can also type.
 - The partner makes a short sound such as うん right after you speak, then replies. Measured on the test laptop with other programs closed (medians): the sound comes 1.3 seconds after you stop, and the reply after 2.5 seconds. With other programs open and little free RAM, the reply took 3.1 to 7.4 seconds. See [bench/README.md](bench/README.md#reply-time-issue-43).
 - A draft correction card under each of your lines: the fixed sentence, one English note, and a grammar tag. Casual forms are not mistakes.
-- After 8 seconds of silence, the partner asks one easier question.
+- After 20 seconds of silence, the partner checks in once: it asks if you are still there and offers help or a new topic. After 20 more seconds it opens one new topic from its memory of you. Then it waits for you.
 - A furigana switch, and a translate button on each partner line.
 - Memory: about 30 facts about you, each with your source quote. A notice shows each new fact with Undo and Edit. The Memory screen lets you read, edit, and delete every fact.
 - A mistake bank. The partner steers the talk to your top 3 error tags.
@@ -53,12 +53,13 @@ If Ollama gives an error, close Chrome and other programs that use the graphics 
 The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. It reads the file once per launch.
 
 ```json
-{ "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800 }
+{ "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800, "checkInMs": 20000 }
 ```
 
 - `voice`: the AivisSpeech speaker name, `まお` or `コハク`.
 - `pushToTalk`: a key code such as `"F2"`. Empty means voice detection alone ends a turn.
 - `endOfTurnMs`: how long the app waits after you stop speaking before it ends your turn, in milliseconds. The default is `800` (0.8 seconds). Raise it, for example to `1400`, if the app cuts you off while you think of a word. A higher value makes every reply start later. It must be a number from `400` to `5000`; any other value gives the default. Push-to-talk ignores it. If your `settings.json` does not have this field, add it.
+- `checkInMs`: how long the partner waits in silence before it checks in, in milliseconds, counted from the end of its voice. The same time passes again before it opens a new topic. The default is `20000` (20 seconds). It must be a number from `5000` to `300000`; any other value gives the default.
 
 ## Your data
 

@@ -12,7 +12,7 @@
 
 **Draft card**: The correction under one learner line. It shows the error type, the fixed sentence and a one-line note, or that the line is natural.
 
-**Check-in**: The one short line the partner says after a long silence from the learner. It asks if the learner is still there and offers help or a new topic. It never repeats or rewords the last question. After a check-in, the partner waits.
+**Check-in**: The one short line the partner says after a long silence from the learner. It asks if the learner is still there and offers help or a new topic. It never repeats or rewords the last question. If the learner stays silent, the partner opens one new topic from memory, and then it waits until the learner speaks.
 
 **Personality**: Who the partner is: name, age, likes and daily life. The learner writes it. It is the base that the partner never contradicts.
 
