@@ -58,16 +58,18 @@ If Ollama gives an error, close Chrome and other programs that use the graphics 
 
 ## Settings
 
-The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. You can change `personality` and `voice` on the **Settings** screen, which saves each change to this file at once. They apply from the next session. For the other fields, edit the file and restart the app. The screen keeps every field that it does not show. If the file is not valid JSON, the app uses the defaults, and the next save keeps the old text in `settings.json.broken`.
+The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. You can change every field except `endOfTurnMs` on the **Settings** screen, which saves each change to this file at once. For `endOfTurnMs`, edit the file. Changes apply from the next session; `furiganaOnStart` applies the next time you open the app. The screen keeps every field that it does not show. If the file is not valid JSON, the app uses the defaults, and the next save keeps the old text in `settings.json.broken`.
 
 ```json
-{ "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800, "checkInMs": 20000, "personality": "Name: ハル\nLikes: good food, video games" }
+{ "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800, "checkInMs": 20000, "model": "gemma4:e4b", "furiganaOnStart": false, "personality": "Name: ハル\nLikes: good food, video games" }
 ```
 
 - `voice`: the name of a voice installed in AivisSpeech, for example `まお` or `コハク`. The Settings screen lists them all, with a preview.
-- `pushToTalk`: a key code such as `"F2"`. Empty means voice detection alone ends a turn.
+- `pushToTalk`: a key code such as `"F2"` or `"Space"`. Hold the key to talk; it does not work while the text box is active. Empty means voice detection alone ends a turn.
 - `endOfTurnMs`: how long the app waits after you stop speaking before it ends your turn, in milliseconds. The default is `800` (0.8 seconds). Raise it, for example to `1400`, if the app cuts you off while you think of a word. A higher value makes every reply start later. It must be a number from `400` to `5000`; any other value gives the default. Push-to-talk ignores it. If your `settings.json` does not have this field, add it.
 - `checkInMs`: how long the partner waits in silence before it checks in, in milliseconds, counted from the end of its voice. The same time passes again before it opens a new topic. The default is `20000` (20 seconds). It must be a number from `5000` to `300000`; any other value gives the default.
+- `model`: the name of a model installed in Ollama. The default is `gemma4:e4b`. Other models are not tested against the 3-second limit. After a change, the next session unloads the old model first, so its greeting is slower.
+- `furiganaOnStart`: `true` turns the ふりがな switch on when the app opens. The default is `false`.
 - `personality`: who the partner is (name, age, likes, daily life), at most 500 characters. The app cuts a longer text. It is the same for every voice. Write `\n` for a new line. Put the name in a line such as `Name: ハル` or `名前：ハル`: the Talk screen shows it on the partner lines. Without a name, the screen shows "Partner". Empty or missing gives the built-in partner, ハル. A change applies at the next session start.
 
 ## Your data
