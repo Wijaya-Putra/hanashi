@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
-import type { Line } from '../main/engine'
+import type { Line, SessionState } from '../main/engine'
 import { CONFIRM_SESSIONS, type Fact } from '../main/fact'
 import { createMicGate } from './micGate'
 import { leaveMemory, newFacts } from './newFacts'
@@ -28,6 +28,10 @@ const draftLabel = (
 const api = (window as unknown as {
   hanashi: {
     start(): Promise<void>
+    end(): Promise<void>
+    session(): Promise<SessionState>
+    onSession(cb: (state: SessionState) => void): void
+    onStopAudio(cb: () => void): void
     say(t: string): Promise<void>
     hear(samples: Float32Array): Promise<void>
     cancelSilence(): Promise<void>
@@ -45,17 +49,26 @@ const api = (window as unknown as {
 
 // Play sentences one after the other, in arrival order.
 let queue: Promise<unknown> = Promise.resolve()
+let stops = 0 // a sound from before the last stop does not play
+let stopSound = () => {}
 const micGate = createMicGate()
 function enqueue(wav: Uint8Array) {
   const ended = micGate.sound()
+  const mine = stops
   queue = queue.then(
     () =>
       new Promise<void>((done) => {
+        if (mine !== stops) return done()
         const a = new Audio(URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' })))
+        stopSound = () => (a.pause(), done())
         a.onended = a.onerror = () => done()
         a.play().catch(() => done())
       }).then(ended),
   )
+}
+function stopAudio() {
+  stops++
+  stopSound()
 }
 
 // The same microphone settings as the vad-web defaults.
@@ -216,10 +229,12 @@ function App() {
   const [memory, setMemory] = useState(false)
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
-  const [busy, setBusy] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [session, setSession] = useState<SessionState>('off')
+  const [starting, setStarting] = useState(false) // Start is pressed, but the services are not ready yet
   const [mic, setMic] = useState<ReactNode>()
   const [held, setHeld] = useState(false) // push-to-talk key is down: the microphone is on
-  const busyRef = useRef(true) // the voice callback needs the current value, not the first render's
+  const busyRef = useRef(false) // the voice callback needs the current value, not the first render's
   const [furigana, setFurigana] = useState(false)
   const asked = useRef(new Set<number>()) // lines already sent for readings
   const [shown, setShown] = useState(new Set<number>()) // partner lines with the translation open
@@ -249,18 +264,34 @@ function App() {
   }
 
   useEffect(() => {
+    // The microphone is open only during a session.
+    let state: SessionState = 'off'
+    let listen: ((on: boolean) => void) | undefined // set when voice detection is loaded
+    const follow = (s: SessionState) => {
+      state = s
+      setSession(s)
+      if (s === 'on') {
+        setStarting(false)
+        asked.current.clear() // line numbers start again
+        setShown(new Set())
+      }
+      listen?.(s === 'on')
+    }
+    api.onSession(follow)
+    api.onStopAudio(stopAudio)
     api.onTranscript(setLines)
     api.onAudio(enqueue)
+    api.session().then(follow)
     api.facts().then(setFacts)
     api.settings().then((s) => setPartner(s.voice))
     api.onFacts((f, added) => {
       setFacts(f)
       setNewFactIds((n) => newFacts(n, f, added))
     })
-    api.start().then(() => ((busyRef.current = false), setBusy(false)))
     // Headphones only: the partner voice must not reach the microphone.
     api.settings().then(async ({ pushToTalk, endOfTurnMs }) => {
       let vad: MicVAD
+      const failed = (e: unknown) => setMic(<span className="text-red">Microphone is not available ({(e as Error).message}). Typing still works.</span>)
       try {
         vad = await MicVAD.new({
           // Full URL: a relative path resolves against the bundled library module, not the page.
@@ -268,7 +299,7 @@ function App() {
           onnxWASMBasePath: new URL('vad/', location.href).href,
           getStream: openMic,
           resumeStream: openMic,
-          startOnLoad: !pushToTalk,
+          startOnLoad: false,
           submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
           redemptionMs: endOfTurnMs, // the silence that ends a turn
           ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
@@ -276,18 +307,44 @@ function App() {
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
         })
       } catch (e) {
-        return setMic(<span className="text-red">Microphone is not available ({(e as Error).message}). Typing still works.</span>)
+        return failed(e)
       }
-      if (!pushToTalk) return setMic('Listening (headphones only)')
+      if (!pushToTalk) {
+        listen = async (on) => {
+          try {
+            if (!on) return await vad.pause()
+            await vad.start()
+            setMic('Listening (headphones only)')
+            if (state !== 'on') await vad.pause() // the session ended while the microphone opened
+          } catch (e) {
+            failed(e)
+          }
+        }
+        return listen(state === 'on')
+      }
+      listen = (on) => on || (setHeld(false), void vad.pause())
       setMic(
         <>
           Hold <kbd className="rounded border border-b-2 border-line-strong bg-card px-[5px] font-[inherit]">{pushToTalk}</kbd> to talk when the text box isn’t active (headphones only).
         </>,
       )
-      addEventListener('keydown', (e) => e.code === pushToTalk && !e.repeat && (setHeld(true), vad.start()))
+      addEventListener('keydown', (e) => state === 'on' && e.code === pushToTalk && !e.repeat && (setHeld(true), vad.start()))
       addEventListener('keyup', (e) => e.code === pushToTalk && (setHeld(false), vad.pause()))
     })
   }, [])
+
+  async function start() {
+    setStarting(true)
+    busyRef.current = true
+    setBusy(true)
+    try {
+      await api.start()
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+      setStarting(false)
+    }
+  }
 
   function send() {
     const t = text.trim()
@@ -318,6 +375,11 @@ function App() {
           <span className="font-jp text-[13px]">ふりがな</span>
           <Switch checked={furigana} onCheckedChange={setFurigana} className="h-5 w-9 data-[state=unchecked]:bg-switch-off [&_[data-slot=switch-thumb]]:bg-card" />
         </Label>
+        {session !== 'off' && (
+          <Button variant="outline" disabled={session === 'ending'} onClick={() => void api.end()} className="min-h-11 rounded-[22px] border-line-strong bg-card px-[18px] text-[14px] font-normal shadow-none">
+            End session
+          </Button>
+        )}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
         <div className="mx-auto flex max-w-[780px] flex-col gap-[18px]">
@@ -391,6 +453,17 @@ function App() {
         {busy && <p className="text-muted-foreground">…</p>}
         </div>
       </div>
+      {session !== 'on' ? (
+      <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-paper-2 px-8 py-[18px]">
+        <Button disabled={starting || session === 'ending'} onClick={() => void start()} className="min-h-13 gap-2.5 rounded-[26px] bg-ink px-7 text-[15px] font-semibold text-paper hover:bg-ink/90">
+          Start session
+          <ArrowRight />
+        </Button>
+        <span role="status" className="text-[13px] text-muted-foreground">
+          {session === 'ending' ? 'Saving…' : starting ? 'Getting ready…' : 'The partner speaks first. The microphone is off until you start.'}
+        </span>
+      </footer>
+      ) : (
       <footer className="flex flex-col gap-3 border-t border-line bg-paper-2 px-8 pt-3.5 pb-[18px]">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-muted-foreground">
           {held && (
@@ -424,6 +497,7 @@ function App() {
           </Button>
         </div>
       </footer>
+      )}
     </div>
   )
 }

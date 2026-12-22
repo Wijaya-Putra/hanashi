@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 
 contextBridge.exposeInMainWorld('hanashi', {
   start: () => ipcRenderer.invoke('start'),
+  end: () => ipcRenderer.invoke('end'),
+  session: () => ipcRenderer.invoke('session'),
   say: (text: string) => ipcRenderer.invoke('say', text),
   hear: (samples: Float32Array) => ipcRenderer.invoke('hear', samples),
   cancelSilence: () => ipcRenderer.invoke('cancelSilence'),
@@ -13,5 +15,7 @@ contextBridge.exposeInMainWorld('hanashi', {
   deleteFact: (id: string) => ipcRenderer.invoke('deleteFact', id),
   onFacts: (cb: (facts: unknown, added: unknown) => void) => ipcRenderer.on('facts', (_e, f, a) => cb(f, a)),
   onTranscript: (cb: (t: unknown) => void) => ipcRenderer.on('transcript', (_e, t) => cb(t)),
+  onSession: (cb: (state: unknown) => void) => ipcRenderer.on('session', (_e, s) => cb(s)),
+  onStopAudio: (cb: () => void) => ipcRenderer.on('stopAudio', () => cb()),
   onAudio: (cb: (wav: Uint8Array) => void) => ipcRenderer.on('audio', (_e, w) => cb(w)),
 })

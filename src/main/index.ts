@@ -56,20 +56,24 @@ app.whenReady().then(() => {
     webPreferences: { preload: join(__dirname, '../preload/index.js') },
   })
   const settings = loadSettings()
+  // The close work runs after the window is gone.
+  const send = (channel: string, ...args: unknown[]) => void (win.isDestroyed() || win.webContents.send(channel, ...args))
   const engine = new TurnEngine({
     ollamaUrl: 'http://127.0.0.1:11434',
     model: 'gemma4:e4b',
     voice: { url: 'http://127.0.0.1:10101', name: settings.voice },
     whisperUrl: 'http://127.0.0.1:8080',
-    onChange: (t) => win.webContents.send('transcript', t),
-    onAudio: (wav) => win.webContents.send('audio', wav),
-    onFacts: (facts, added) => win.webContents.send('facts', facts, added),
+    onChange: (t) => send('transcript', t),
+    onAudio: (wav) => send('audio', wav),
+    onStopAudio: () => send('stopAudio'),
+    onSession: (state) => send('session', state),
+    onFacts: (facts, added) => send('facts', facts, added),
     sessionDir: join(app.getPath('userData'), 'sessions'),
     profileFile: join(app.getPath('userData'), 'profile.json'),
     mistakeBank: join(app.getPath('userData'), 'mistakes.json'),
   })
   closeEngine = () => engine.close()
-  // The window opens at once. The first turn waits until the services answer.
+  // The window opens at once. A session waits until the services answer.
   const ready = Promise.all(
     SERVICES.map((s) =>
       startService(s).then(
@@ -81,9 +85,10 @@ app.whenReady().then(() => {
       ),
     ),
   )
-  // The greeting runs once per launch. A window reload only gets the transcript again.
-  const greeted = ready.then(() => engine.start())
-  ipcMain.handle('start', () => greeted.then(() => win.webContents.send('transcript', engine.transcript)))
+  ipcMain.handle('start', () => ready.then(() => engine.start()))
+  ipcMain.handle('end', () => engine.end())
+  // A window that opens or reloads asks for the state and the transcript so far.
+  ipcMain.handle('session', () => (send('transcript', engine.transcript), engine.session))
   ipcMain.handle('say', (_e, text: string) => engine.say(text))
   ipcMain.handle('hear', (_e, samples: Float32Array) => engine.hear(samples))
   ipcMain.handle('cancelSilence', () => engine.cancelSilence())
