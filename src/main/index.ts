@@ -38,11 +38,11 @@ let closeEngine: (() => Promise<void>) | undefined
 let closed = false
 
 app.on('before-quit', (e) => {
-  // Fact extraction runs once on close (at most 15 s), then the app quits for real.
+  // The close work runs once (the engine limits its time), then the app quits for real.
   if (!closed && closeEngine) {
     e.preventDefault()
     closed = true
-    void Promise.race([closeEngine(), new Promise((r) => setTimeout(r, 15000))]).finally(() => app.quit())
+    void closeEngine().finally(() => app.quit())
     return
   }
   started.splice(0).forEach((c) => void stopService(c)) // stops only what this app started
@@ -73,7 +73,10 @@ app.whenReady().then(() => {
   const ready = Promise.all(
     SERVICES.map((s) =>
       startService(s).then(
-        (c) => c && started.push(c),
+        (c) => {
+          if (c) started.push(c)
+          if (s.name === 'AivisSpeech') void engine.warmUp() // does not wait for the other services
+        },
         (e: Error) => engine.note(e.message),
       ),
     ),

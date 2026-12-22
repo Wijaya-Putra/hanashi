@@ -12,10 +12,12 @@ class VoiceNotFound extends Error {}
 // Ollama answered, but with an error (for example, the model failed to load).
 class OllamaFailed extends Error {}
 
+type Voice = { url: string; name: string }
+
 type Opts = {
   ollamaUrl: string
   model: string
-  voice?: { url: string; name: string }
+  voice?: Voice
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order
@@ -89,6 +91,7 @@ export class TurnEngine {
   private pastSummaries: string[] = [] // the last 3 earlier sessions, oldest first
   private replying: Promise<void> = Promise.resolve() // the last reply in line: one reply at a time
   private idle = new AbortController() // a reply aborts it: summary, translation and furigana calls stop and run again after the reply
+  private closed = new AbortController() // the close work is over: no more model calls or transcript lines
   constructor(private o: Opts) {
     if (o.profileFile) {
       try {
@@ -162,13 +165,21 @@ export class TurnEngine {
   }
 
   // App close: keep the facts and a summary of the lines since the last extraction and summary.
-  // A running card call stops: the close work goes first under the quit time limit.
-  async close() {
+  // A running card call stops: the close work goes first under the time limit.
+  // Then the model unloads, also when Ollama runs as its own program that the app does not stop.
+  async close(limitMs = 15_000) {
     this.cancelSilence()
     this.cardCall?.abort()
     this.cardCall = undefined
     const rest = this.file && this.transcript.slice(this.summarized).some((l) => l.role === 'user')
-    await Promise.all([this.extract(), rest && this.summarize()])
+    await Promise.race([Promise.all([this.extract(), rest && this.summarize()]), new Promise((r) => setTimeout(r, limitMs))])
+    this.closed.abort() // a late call would load the model again
+    try {
+      const body = JSON.stringify({ model: this.o.model, messages: [], keep_alive: 0 })
+      await fetch(`${this.o.ollamaUrl}/api/chat`, { method: 'POST', signal: AbortSignal.timeout(2000), body })
+    } catch {
+      // Ollama is down or busy: the model unloads by itself after its keep-loaded time.
+    }
   }
 
   // Facts from the user lines since the last run go into the profile file. The next say() stops it; it runs again later.
@@ -295,6 +306,7 @@ export class TurnEngine {
   }
 
   private push(l: Line) {
+    if (this.closed.signal.aborted) return
     this.transcript.push(l)
     this.changed()
   }
@@ -347,8 +359,8 @@ export class TurnEngine {
   private async request(messages: { role: string; content: string }[], stream: boolean, format?: object, signal?: AbortSignal) {
     const r = await fetch(`${this.o.ollamaUrl}/api/chat`, {
       method: 'POST',
-      signal,
-      body: JSON.stringify({ model: this.o.model, stream, think: false, options: { num_ctx: 4096 }, format, messages }),
+      signal: AbortSignal.any([this.closed.signal, ...(signal ? [signal] : [])]),
+      body: JSON.stringify({ model: this.o.model, stream, think: false, keep_alive: '1h', options: { num_ctx: 4096 }, format, messages }),
     })
     if (!r.ok) throw new OllamaFailed(`HTTP ${r.status}: ${((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'no reason given'}`)
     return r
@@ -464,21 +476,39 @@ export class TurnEngine {
     this.silence.unref?.()
   }
 
+  // Launch: AivisSpeech loads the voice at the first synthesis, so make one short sound and drop it.
+  // A failure stays silent: the first spoken line shows the error if the voice is still down.
+  async warmUp() {
+    const v = this.o.voice
+    if (!v) return
+    try {
+      await this.synthesize(v, await this.voiceId(v), 'うん')
+    } catch {
+      // The first line loads the voice instead.
+    }
+  }
+
+  private async voiceId(v: Voice) {
+    const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { id: number }[] }[]
+    const sp = speakers.find((s) => s.name === v.name)
+    if (!sp) throw new VoiceNotFound(`voice "${v.name}" is not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
+    return sp.styles[0].id
+  }
+
+  private async synthesize(v: Voice, id: number, text: string) {
+    const q = await fetch(`${v.url}/audio_query?speaker=${id}&text=${encodeURIComponent(text)}`, { method: 'POST' })
+    if (!q.ok) throw new Error(`HTTP ${q.status}`)
+    const w = await fetch(`${v.url}/synthesis?speaker=${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await q.text() })
+    if (!w.ok) throw new Error(`HTTP ${w.status}`)
+    return new Uint8Array(await w.arrayBuffer())
+  }
+
   // Speaks one sentence. Returns the voice id for the next one.
   private async speak(sentence: string, id?: number) {
     const v = this.o.voice
     if (!v) return
-    if (id === undefined) {
-      const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { id: number }[] }[]
-      const sp = speakers.find((s) => s.name === v.name)
-      if (!sp) throw new VoiceNotFound(`voice "${v.name}" is not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
-      id = sp.styles[0].id
-    }
-    const q = await fetch(`${v.url}/audio_query?speaker=${id}&text=${encodeURIComponent(sentence)}`, { method: 'POST' })
-    if (!q.ok) throw new Error(`HTTP ${q.status}`)
-    const w = await fetch(`${v.url}/synthesis?speaker=${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await q.text() })
-    if (!w.ok) throw new Error(`HTTP ${w.status}`)
-    this.play(new Uint8Array(await w.arrayBuffer()))
+    id ??= await this.voiceId(v)
+    this.play(await this.synthesize(v, id, sentence))
     return id
   }
 

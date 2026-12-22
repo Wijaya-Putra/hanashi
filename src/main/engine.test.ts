@@ -7,7 +7,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { Card, Line, TurnEngine } from "./engine";
 
 let server: Server | undefined;
-let requests: { format?: { properties: object }; messages: { role: string; content: string }[] }[] = [];
+let requests: Body[] = [];
 afterEach(() => {
   server?.close();
   requests = [];
@@ -15,7 +15,7 @@ afterEach(() => {
 
 const OK: Card = { fixed: "", note: "No mistake.", tag: "OK" };
 
-type Body = { stream: boolean; format?: { properties: object }; messages: { role: string; content: string }[] };
+type Body = { model?: string; stream: boolean; keep_alive?: string | number; format?: { properties: object }; messages: { role: string; content: string }[] };
 const streamed = (content: string) => JSON.stringify({ message: { role: "assistant", content }, done: false }) + "\n";
 const DONE = JSON.stringify({ message: { role: "assistant", content: "" }, done: true }) + "\n";
 // Fake Ollama: a canned line per reply call. A card call (it asks for a JSON format) gets card(sentence).
@@ -44,12 +44,14 @@ async function fakeOllama(
       slot = slot.then(
         () =>
           new Promise<void>((done) => {
+            if (res.closed) return done(); // dropped while it waited
             let closed = false;
             res.on("close", () => ((closed = true), done()));
             const delay = typeof ms === "function" ? ms(body) : body.format ? ms : 0;
             setTimeout(() => {
               if (closed) return; // a dropped request uses no reply
-              answer(body.format ? JSON.stringify(card(body.messages.at(-1).content, body)) : replies[n++]);
+              if (!body.messages.length) answer(""); // a load or unload request, no reply used
+              else answer(body.format ? JSON.stringify(card(body.messages.at(-1).content, body)) : replies[n++]);
             }, delay);
           }),
       );
@@ -540,7 +542,7 @@ const memoryCard = (facts: (lines: string) => object[], merged = { text: "MERGED
     "facts" in body.format.properties ? { facts: facts(s) } : "quote" in body.format.properties ? merged : { ...OK, fixed: s };
 const tmp = () => mkdtempSync(join(tmpdir(), "hanashi-"));
 const profile = (file: string) => JSON.parse(readFileSync(file, "utf-8"));
-const replyPrompt = () => requests.filter((r) => !r.format).at(-1)!.messages[0].content;
+const replyPrompt = () => requests.filter((r) => !r.format && r.messages.length).at(-1)!.messages[0].content;
 
 test("facts are extracted with source quotes at turn 10, after the reply", async () => {
   const profileFile = join(tmp(), "profile.json");
@@ -789,4 +791,95 @@ test("app close stops a running card call, so the fact extraction goes first", a
   await e.close();
   expect(Date.now() - t).toBeLessThan(1000);
   expect(profile(profileFile).facts).toMatchObject([{ text: "Lives in Osaka." }]);
+});
+
+test("warm-up loads the chosen voice, without a sound or a transcript line", async () => {
+  const voice = await fakeVoice();
+  const audio: Uint8Array[] = [];
+  const e = new TurnEngine({ ollamaUrl: "http://127.0.0.1:1", model: "x", voice: { url: voice.url, name: "コハク" }, onAudio: (w) => audio.push(w) });
+  await e.warmUp();
+  voice.close();
+  expect(voice.calls).toContain("/synthesis?speaker=9");
+  expect(audio).toEqual([]);
+  expect(e.transcript).toEqual([]);
+});
+
+test("a failed warm-up shows nothing and the talk goes on", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！"]), model: "x", voice: { url: "http://127.0.0.1:1", name: "まお" } });
+  await e.warmUp();
+  expect(e.transcript).toEqual([]);
+  await e.start();
+  expect(e.transcript[0]).toEqual({ role: "partner", text: "こんにちは！" });
+});
+
+test("every model call asks Ollama to keep the model loaded for 1 hour", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "そう。", "Yes."], (s) => ({ ...OK, fixed: s, parts: [], facts: [] })),
+    model: "x",
+    profileFile: join(tmp(), "profile.json"),
+  });
+  await e.start();
+  await e.say("元気です。");
+  await vi.waitFor(() => expect(e.transcript[1].card).toBeDefined());
+  await e.translate(1);
+  await e.furigana(1);
+  expect(requests).toHaveLength(5); // greeting, reply, card, translation, furigana
+  expect(requests.map((r) => r.keep_alive)).toEqual(Array(5).fill("1h"));
+  e.cancelSilence();
+});
+
+test("app close unloads the model after the summary and the fact extraction", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "いいね。", "SUMMARY"], memoryCard(() => [{ text: "Lives in Osaka.", quote: "大阪" }])),
+    model: "x",
+    sessionDir: tmp(),
+    profileFile: join(tmp(), "profile.json"),
+  });
+  await e.start();
+  await e.say("大阪に住んでいます。");
+  await e.close();
+  expect(e.summary).toBe("SUMMARY");
+  expect(e.facts).toHaveLength(1);
+  expect(requests.at(-1)).toMatchObject({ model: "x", messages: [], keep_alive: 0 });
+  expect(requests.filter((r) => r.keep_alive === 0)).toHaveLength(1);
+});
+
+test("close work over the time limit stops, and the model still unloads and stays unloaded", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "いいね。", "Hello!"], undefined, (b) =>
+      (b.format && "facts" in b.format.properties) || b.messages[0]?.content.startsWith("Translate") ? 5000 : 0,
+    ),
+    model: "x",
+    profileFile,
+  });
+  await e.start();
+  await e.say("うん。");
+  await vi.waitFor(() => expect(e.transcript[1].card).toBeDefined());
+  void e.translate(0);
+  const t = Date.now();
+  await e.close(200);
+  expect(Date.now() - t).toBeLessThan(1000);
+  await e.say("まだ？"); // too late: no model call may load the model again
+  expect(requests.at(-1)).toMatchObject({ messages: [], keep_alive: 0 });
+  expect(e.transcript.filter((l) => l.role === "error")).toEqual([]);
+});
+
+test("app close over the time limit stops a reply that the model still writes", async () => {
+  let dropped = false;
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([(res) => (res.on("close", () => (dropped = true)), res.write(streamed("いいですね。どこ")))]),
+    model: "x",
+  });
+  const reply = e.start();
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  await e.close(100);
+  await reply;
+  expect(dropped).toBe(true);
+  expect(requests.at(-1)).toMatchObject({ messages: [], keep_alive: 0 });
+});
+
+test("a down model service does not stop the app close", async () => {
+  const e = new TurnEngine({ ollamaUrl: "http://127.0.0.1:1", model: "x" });
+  await expect(e.close()).resolves.toBeUndefined();
 });
