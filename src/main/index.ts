@@ -67,7 +67,7 @@ app.whenReady().then(() => {
   const settings = () => loadSettings(settingsFile())
   const readAvatar = (): Avatar => {
     const { avatar, avatarImages } = settings()
-    return { avatar, avatarImages }
+    return { kind: avatar, avatarImages }
   }
   let avatar = readAvatar() // what the partner panel shows; a change applies at the next session start
   // The close work runs after the window is gone.

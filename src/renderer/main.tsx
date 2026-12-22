@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line, SessionState } from '../main/engine'
 import type { Avatar } from '../main/avatar'
-import { CONFIRM_SESSIONS, type Fact, type PartnerFact } from '../main/fact'
+import { CONFIRM_SESSIONS, type Fact, type PartnerFact, type Remembered } from '../main/fact'
 import type { Mood } from '../main/mood'
 import { createMicGate } from './micGate'
 import { createMicSwitch } from './micSwitch'
@@ -13,6 +13,7 @@ import { leaveMemory, newFacts } from './newFacts'
 import { keyLabel } from './keyLabel'
 import { changedPart } from './changedPart'
 import { errorTitle } from './errorTitle'
+import { api, type Settings as AppSettings } from './settings/api'
 import { SettingsScreen } from './settings/SettingsScreen'
 import { ArrowRight, Check, CircleAlert, Mic, MicOff, NotebookText, Pencil, Settings, Trash2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -31,40 +32,6 @@ const PROFILE_LIMIT = 30 // mirrors PROFILE_LIMIT in src/main/engine.ts
 const draftLabel = (
   <Badge variant="outline" className="rounded border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted-foreground">DRAFT</Badge>
 )
-type TalkSettings = { voice: string; pushToTalk: string; endOfTurnMs: number; furiganaOnStart: boolean }
-const api = (window as unknown as {
-  hanashi: {
-    start(): Promise<void>
-    end(): Promise<void>
-    session(): Promise<SessionState>
-    onSession(cb: (state: SessionState) => void): void
-    onStopAudio(cb: () => void): void
-    onWriting(cb: (on: boolean) => void): void
-    say(t: string): Promise<void>
-    hear(samples: Float32Array): Promise<void>
-    ready(): Promise<void>
-    mute(on: boolean): Promise<void>
-    cancelSilence(): Promise<void>
-    resumeSilence(): Promise<void>
-    translate(i: number): Promise<void>
-    furigana(i: number): Promise<void>
-    settings(): Promise<TalkSettings>
-    partnerName(): Promise<string>
-    onPartnerName(cb: (name: string) => void): void
-    onTranscript(cb: (t: Line[]) => void): void
-    onAudio(cb: (wav: Uint8Array, mood?: Mood) => void): void
-    avatar(): Promise<Avatar>
-    onAvatar(cb: (avatar: Avatar) => void): void
-    facts(): Promise<Fact[]>
-    editFact(id: string, to: string): Promise<void>
-    deleteFact(id: string): Promise<void>
-    onFacts(cb: (facts: Fact[], added: Fact[]) => void): void
-    partnerFacts(): Promise<PartnerFact[]>
-    editPartnerFact(id: string, to: string): Promise<void>
-    deletePartnerFact(id: string): Promise<void>
-    onPartnerFacts(cb: (partnerFacts: PartnerFact[]) => void): void
-  }
-}).hanashi
 
 // Play sentences one after the other, in arrival order.
 let queue: Promise<unknown> = Promise.resolve()
@@ -119,13 +86,14 @@ async function openMic() {
 // A fact or a partner fact; only a fact can be new or unconfirmed.
 // The shadcn/ui Dialog keeps focus inside and closes on Escape. (Electron has no window.prompt.)
 type FactCardProps = {
-  f: PartnerFact
+  noun: 'fact' | 'partner fact'
+  f: Remembered
   isNew?: boolean
   left?: number // sessions until the fact is confirmed
   edit: (id: string, to: string) => Promise<void>
   remove: (id: string) => Promise<void>
 }
-function FactCard({ f, isNew = false, left = 0, edit, remove }: FactCardProps) {
+function FactCard({ noun, f, isNew = false, left = 0, edit, remove }: FactCardProps) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const canSave = draft.trim() !== '' && draft.trim() !== f.text // an empty or unchanged text saves nothing
@@ -145,10 +113,10 @@ function FactCard({ f, isNew = false, left = 0, edit, remove }: FactCardProps) {
         <div lang="ja" className="font-jp text-[13px] text-muted-foreground">「{f.quote}」</div>
       </div>
       <div className="flex gap-0.5">
-        <Button variant="ghost" size="icon-lg" aria-label="Edit fact" className="text-ink-2" onClick={() => (setDraft(f.text), setEditing(true))}>
+        <Button variant="ghost" size="icon-lg" aria-label={`Edit ${noun}`} className="text-ink-2" onClick={() => (setDraft(f.text), setEditing(true))}>
           <Pencil />
         </Button>
-        <Button variant="ghost" size="icon-lg" aria-label="Delete fact" className="text-red-ink" onClick={() => remove(f.id)}>
+        <Button variant="ghost" size="icon-lg" aria-label={`Delete ${noun}`} className="text-red-ink" onClick={() => remove(f.id)}>
           <Trash2 />
         </Button>
       </div>
@@ -164,11 +132,11 @@ function FactCard({ f, isNew = false, left = 0, edit, remove }: FactCardProps) {
             }}
           >
             <DialogHeader>
-              <DialogTitle className="text-xl">Edit fact</DialogTitle>
-              <DialogDescription className="sr-only">Change the fact text. The source quote stays the same.</DialogDescription>
+              <DialogTitle className="text-xl">Edit {noun}</DialogTitle>
+              <DialogDescription className="sr-only">Change the text of the {noun}. The source quote stays the same.</DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-2">
-              <Label htmlFor={`fact-${f.id}`} className="text-[13px] font-semibold">Fact</Label>
+              <Label htmlFor={`fact-${f.id}`} className="text-[13px] font-semibold">{noun === 'fact' ? 'Fact' : 'Partner fact'}</Label>
               <Input id={`fact-${f.id}`} className="h-[46px] rounded-[10px] px-3.5 text-[15px] md:text-[15px]" value={draft} onChange={(e) => setDraft(e.target.value)} />
               <span className="text-xs text-muted-foreground">One short line in English. The partner reads this before every talk.</span>
             </div>
@@ -178,7 +146,7 @@ function FactCard({ f, isNew = false, left = 0, edit, remove }: FactCardProps) {
             </div>
             <DialogFooter className="items-center border-t border-line-soft pt-1.5 sm:justify-start">
               <Button type="button" variant="ghost" className={`${pill} mr-auto px-3 text-red-ink`} onClick={() => (void remove(f.id), setEditing(false))}>
-                Delete fact
+                Delete {noun}
               </Button>
               <Button type="button" variant="outline" className={`${pill} border-line-strong bg-card shadow-none`} onClick={() => setEditing(false)}>
                 Cancel
@@ -263,7 +231,7 @@ function Memory({ facts, partnerFacts, newFactIds }: { facts: Fact[]; partnerFac
           </ToggleGroup>
         </div>
         {(unconfirmedOnly ? unconfirmed : facts).map((f) => (
-          <FactCard key={f.id} f={f} isNew={newFactIds.includes(f.id)} left={CONFIRM_SESSIONS - f.sessions} edit={api.editFact} remove={api.deleteFact} />
+          <FactCard key={f.id} noun="fact" f={f} isNew={newFactIds.includes(f.id)} left={CONFIRM_SESSIONS - f.sessions} edit={api.editFact} remove={api.deleteFact} />
         ))}
         {!facts.length && <p className="text-muted-foreground">No facts yet.</p>}
       </section>
@@ -273,7 +241,7 @@ function Memory({ facts, partnerFacts, newFactIds }: { facts: Fact[]; partnerFac
           <p className="text-[13px] text-muted-foreground">What your partner said about itself. The personality wins when the two conflict.</p>
         </div>
         {partnerFacts.map((f) => (
-          <FactCard key={f.id} f={f} edit={api.editPartnerFact} remove={api.deletePartnerFact} />
+          <FactCard key={f.id} noun="partner fact" f={f} edit={api.editPartnerFact} remove={api.deletePartnerFact} />
         ))}
         {!partnerFacts.length && <p className="text-muted-foreground">Nothing yet.</p>}
       </section>
@@ -321,7 +289,10 @@ function App() {
 
   // One turn at a time: speech or typing during a reply is ignored.
   async function turn(run: () => Promise<void>) {
-    if (busyRef.current) return
+    if (!busyRef.current) await whileBusy(run)
+  }
+
+  async function whileBusy(run: () => Promise<void>) {
     busyRef.current = true
     setBusy(true)
     try {
@@ -344,7 +315,7 @@ function App() {
     let vad: MicVAD | undefined
     let turnEnd = {} // the voice detection options that end a turn
     // At launch and at each session start, so a change never applies during a session.
-    const apply = (s: TalkSettings) => {
+    const apply = (s: AppSettings) => {
       pushToTalk = s.pushToTalk
       setVoice(s.voice)
       setMic(
@@ -434,15 +405,7 @@ function App() {
 
   async function start() {
     setStarting(true)
-    busyRef.current = true
-    setBusy(true)
-    try {
-      await api.start()
-    } finally {
-      busyRef.current = false
-      setBusy(false)
-      setStarting(false)
-    }
+    await whileBusy(api.start).finally(() => setStarting(false))
   }
 
   function mute(on: boolean) {
@@ -499,79 +462,79 @@ function App() {
         )}
       </header>
       <div className="flex min-h-0 flex-1">
-      <PartnerPanel state={partnerState} mood={mood} avatar={avatar} name={partner} voice={voice} micOpen={micOpen} />
-      <div className="min-w-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
-        <div className="@container mx-auto flex max-w-[780px] flex-col gap-[18px]">
-        {lines.map((l, i) => {
-          const jp = (
-            <p className={`m-0 font-jp leading-[2] ${l.role === 'user' ? 'text-[19px]' : 'text-[20px]'}`} lang="ja">
-              {furigana && l.ruby
-                ? l.ruby.map((p, j) => (p.reading ? <ruby key={j}>{p.text}<rt>{p.reading}</rt></ruby> : p.text))
-                : l.text}
-            </p>
-          )
-          if (l.role === 'error')
-            return (
-              <Alert key={i} className="w-auto max-w-[84%] self-start rounded-xl border-red-line p-3.5 has-[>svg]:gap-x-2.5 [&>svg]:size-5 [&>svg]:text-red">
-                <CircleAlert />
-                <AlertTitle className="font-semibold">{errorTitle(l.text)}</AlertTitle>
-                <AlertDescription className="text-[13px] leading-normal text-ink-2">{l.text}</AlertDescription>
-              </Alert>
-            )
-          if (l.role === 'partner') {
-            const open = shown.has(i)
-            // Hide keeps the translation; showing it again makes no second model call.
-            const toggle = () => {
-              setShown((s) => new Set(open ? [...s].filter((x) => x !== i) : [...s, i]))
-              if (!open && !l.translation) void api.translate(i)
-            }
-            return (
-              <div key={i} className="flex max-w-[84%] flex-col gap-1.5 self-start">
-                {partner && <div className="pl-1 font-jp text-[12px] font-semibold text-primary">{partner}</div>}
-                <Card className="gap-0 rounded-[6px_18px_18px_18px] border-line px-4 pb-1.5 pt-2.5 shadow-none">
-                  {jp}
-                  {open && l.translation && <p className="m-0 mb-1 text-[14px] text-muted-foreground">{l.translation}</p>}
-                  <Button variant="link" onClick={toggle} className="h-8 self-start px-0 text-[13px] font-normal underline underline-offset-[3px]">
-                    {open ? 'Hide translation' : 'Translate'}
-                  </Button>
-                </Card>
-              </div>
-            )
-          }
-          return (
-          <div key={i} className="flex max-w-[84%] flex-col items-end gap-2 self-end">
-            <div className="rounded-[18px_6px_18px_18px] bg-primary px-4 py-2.5 text-white [&_rt]:text-primary-rt">{jp}</div>
-            {l.card &&
-              (l.card.tag === 'OK' ? (
-                <Card className="flex-row items-center gap-2.5 border-line px-3.5 py-2 shadow-none">
-                  {draftLabel}
-                  <Check aria-hidden="true" className="size-4 text-green" strokeWidth={2.2} />
-                  <span className="text-[13px] text-ink-2">Natural sentence. No changes.</span>
-                </Card>
-              ) : (
-                <Card className="min-w-[min(320px,84cqw)] gap-1.5 border-line px-4 py-3 shadow-none">
-                  <div className="flex items-center gap-2">
-                    {draftLabel}
-                    <Badge lang="ja" className="rounded bg-red-soft font-jp text-[12px] font-normal text-red-ink">{l.card.tag}</Badge>
+        <PartnerPanel state={partnerState} mood={mood} avatar={avatar} name={partner} voice={voice} micOpen={micOpen} />
+        <div className="min-w-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
+          <div className="@container mx-auto flex max-w-[780px] flex-col gap-[18px]">
+            {lines.map((l, i) => {
+              const jp = (
+                <p className={`m-0 font-jp leading-[2] ${l.role === 'user' ? 'text-[19px]' : 'text-[20px]'}`} lang="ja">
+                  {furigana && l.ruby
+                    ? l.ruby.map((p, j) => (p.reading ? <ruby key={j}>{p.text}<rt>{p.reading}</rt></ruby> : p.text))
+                    : l.text}
+                </p>
+              )
+              if (l.role === 'error')
+                return (
+                  <Alert key={i} className="w-auto max-w-[84%] self-start rounded-xl border-red-line p-3.5 has-[>svg]:gap-x-2.5 [&>svg]:size-5 [&>svg]:text-red">
+                    <CircleAlert />
+                    <AlertTitle className="font-semibold">{errorTitle(l.text)}</AlertTitle>
+                    <AlertDescription className="text-[13px] leading-normal text-ink-2">{l.text}</AlertDescription>
+                  </Alert>
+                )
+              if (l.role === 'partner') {
+                const open = shown.has(i)
+                // Hide keeps the translation; showing it again makes no second model call.
+                const toggle = () => {
+                  setShown((s) => new Set(open ? [...s].filter((x) => x !== i) : [...s, i]))
+                  if (!open && !l.translation) void api.translate(i)
+                }
+                return (
+                  <div key={i} className="flex max-w-[84%] flex-col gap-1.5 self-start">
+                    {partner && <div className="pl-1 font-jp text-[12px] font-semibold text-primary">{partner}</div>}
+                    <Card className="gap-0 rounded-[6px_18px_18px_18px] border-line px-4 pb-1.5 pt-2.5 shadow-none">
+                      {jp}
+                      {open && l.translation && <p className="m-0 mb-1 text-[14px] text-muted-foreground">{l.translation}</p>}
+                      <Button variant="link" onClick={toggle} className="h-8 self-start px-0 text-[13px] font-normal underline underline-offset-[3px]">
+                        {open ? 'Hide translation' : 'Translate'}
+                      </Button>
+                    </Card>
                   </div>
-                  {(() => {
-                    const c = changedPart(l.text, l.card.fixed)
-                    return (
-                      <>
-                        <div lang="ja" className="font-jp text-[16px] text-muted-foreground">{c.start}<s className="decoration-red">{c.wrong}</s>{c.end}</div>
-                        <div lang="ja" className="font-jp text-[16px]">{c.start}{c.fixed && <span className="border-b-2 border-red font-bold text-red-ink">{c.fixed}</span>}{c.end}</div>
-                      </>
-                    )
-                  })()}
-                  <p className="m-0 text-[13px] leading-normal text-ink-2">{l.card.note}</p>
-                </Card>
-              ))}
+                )
+              }
+              return (
+              <div key={i} className="flex max-w-[84%] flex-col items-end gap-2 self-end">
+                <div className="rounded-[18px_6px_18px_18px] bg-primary px-4 py-2.5 text-primary-foreground [&_rt]:text-primary-rt">{jp}</div>
+                {l.card &&
+                  (l.card.tag === 'OK' ? (
+                    <Card className="flex-row items-center gap-2.5 border-line px-3.5 py-2 shadow-none">
+                      {draftLabel}
+                      <Check aria-hidden="true" className="size-4 text-green" strokeWidth={2.2} />
+                      <span className="text-[13px] text-ink-2">Natural sentence. No changes.</span>
+                    </Card>
+                  ) : (
+                    <Card className="min-w-[min(320px,84cqw)] gap-1.5 border-line px-4 py-3 shadow-none">
+                      <div className="flex items-center gap-2">
+                        {draftLabel}
+                        <Badge lang="ja" className="rounded bg-red-soft font-jp text-[12px] font-normal text-red-ink">{l.card.tag}</Badge>
+                      </div>
+                      {(() => {
+                        const c = changedPart(l.text, l.card.fixed)
+                        return (
+                          <>
+                            <div lang="ja" className="font-jp text-[16px] text-muted-foreground">{c.start}<s className="decoration-red">{c.wrong}</s>{c.end}</div>
+                            <div lang="ja" className="font-jp text-[16px]">{c.start}{c.fixed && <span className="border-b-2 border-red font-bold text-red-ink">{c.fixed}</span>}{c.end}</div>
+                          </>
+                        )
+                      })()}
+                      <p className="m-0 text-[13px] leading-normal text-ink-2">{l.card.note}</p>
+                    </Card>
+                  ))}
+              </div>
+              )
+            })}
+            {busy && <p className="text-muted-foreground">…</p>}
           </div>
-          )
-        })}
-        {busy && <p className="text-muted-foreground">…</p>}
         </div>
-      </div>
       </div>
       {session !== 'on' ? (
       <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-paper-2 px-8 py-[18px]">
@@ -604,7 +567,7 @@ function App() {
           aria-label={micError ? 'Microphone is not available' : muted ? 'Microphone off. Click to unmute' : 'Microphone on. Click to mute'}
           disabled={!!micError}
           onClick={() => mute(!muted)}
-          className={`size-13 flex-none rounded-full text-white [&_svg:not([class*='size-'])]:size-[22px] ${muted || micError ? 'bg-ink hover:bg-ink/90' : 'bg-red hover:bg-red/90'}`}
+          className={`size-13 flex-none rounded-full text-primary-foreground [&_svg:not([class*='size-'])]:size-[22px] ${muted || micError ? 'bg-ink hover:bg-ink/90' : 'bg-red hover:bg-red/90'}`}
         >
           {muted || micError ? <MicOff strokeWidth={1.8} /> : <Mic strokeWidth={1.8} />}
         </Button>

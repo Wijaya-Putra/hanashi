@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { CHECK_IN_MAX, CHECK_IN_MIN } from '../../main/settings'
 import { keyLabel } from '../keyLabel'
@@ -77,7 +78,7 @@ function CheckInTime({ value, save }: { value: number; save: Save }) {
       name="Check-in time"
       help={good(draft) ? 'How long the partner waits before it checks on you.' : <span className="text-red-ink">Enter {MIN} to {MAX} seconds.</span>}
     >
-      <label className="flex items-center gap-2">
+      <Label className="font-normal">
         <Input
           type="number"
           aria-label="Check-in time in seconds"
@@ -93,7 +94,7 @@ function CheckInTime({ value, save }: { value: number; save: Save }) {
           onBlur={() => setDraft(String(value))}
         />
         seconds
-      </label>
+      </Label>
     </Row>
   )
 }

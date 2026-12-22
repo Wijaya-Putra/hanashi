@@ -6,7 +6,7 @@ export type PartnerState = (typeof STATES)[number]
 export const IMAGE_MOODS = MOODS.filter((m) => m !== 'normal') // a normal line shows the Speaking image
 export type AvatarSlot = PartnerState | (typeof IMAGE_MOODS)[number]
 export type AvatarImages = Partial<Record<AvatarSlot, string>> // file names in the avatar folder
-export type Avatar = { avatar: 'placeholder' | 'images'; avatarImages: AvatarImages }
+export type Avatar = { kind: 'placeholder' | 'images'; avatarImages: AvatarImages }
 
 export const isSlot = (v: unknown): v is AvatarSlot => ([...STATES, ...IMAGE_MOODS] as unknown[]).includes(v)
 export const IMAGE_NAME = /^[\w-]+\.(png|webp|gif)$/

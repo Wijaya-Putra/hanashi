@@ -16,7 +16,7 @@ Home: an apartment in Tokyo, Japan
 Likes: good food, cooking, video games
 Daily life: works on weekdays, tries new ramen shops and plays games with friends on weekends
 Character: friendly, cheerful, curious about other people`;
-export const DEFAULTS = { voice: "コハク", pushToTalk: "", endOfTurnMs: 800, checkInMs: 20000, model: "gemma4:e4b", furiganaOnStart: false, personality: PERSONALITY, avatar: "placeholder" as Avatar["avatar"], avatarImages: {} as AvatarImages };
+export const DEFAULTS = { voice: "コハク", pushToTalk: "", endOfTurnMs: 800, checkInMs: 20000, model: "gemma4:e4b", furiganaOnStart: false, personality: PERSONALITY, avatar: "placeholder" as Avatar["kind"], avatarImages: {} as AvatarImages };
 export type Settings = typeof DEFAULTS;
 
 // A bad settings file must never stop the app: fall back to the defaults.

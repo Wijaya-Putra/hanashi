@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
-import { CONFIRM_SESSIONS, Fact, PartnerFact } from './fact'
+import { CONFIRM_SESSIONS, Fact, PartnerFact, Remembered } from './fact'
 import { Mood, MOOD_PROMPT, MoodReader, removeLaterMarks, styleId } from './mood'
 import { loadProfile, saveProfile } from './profile'
 
@@ -135,6 +135,9 @@ const RUBY_FORMAT = {
   required: ['parts'],
 }
 
+// An option that is a value or a function that gives it.
+const read = <T extends string | number | object | undefined>(option: T | (() => T)) => (typeof option === 'function' ? option() : option)
+
 // "2026-03-01" in local time
 const localDate = (d: Date) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
 
@@ -201,8 +204,8 @@ export class TurnEngine {
   private idle = new AbortController() // a reply aborts it: summary, translation and furigana calls stop and run again after the reply
   private closed = new AbortController() // the close work is over: no more model calls or transcript lines
   constructor(private o: Opts) {
-    this.voice = this.readVoice()
-    this.model = this.readModel()
+    this.voice = read(o.voice)
+    this.model = read(o.model)
     this.personality = o.personality?.() ?? '' // the window shows the name before the first session
     if (o.profileFile) {
       try {
@@ -266,12 +269,11 @@ export class TurnEngine {
     }
     this.extractDue = this.toLearn.user.length + this.toLearn.partner.length > 0
     const oldVoice = this.voice?.name
-    this.voice = this.readVoice()
+    this.voice = read(this.o.voice)
     if (this.voice?.name !== oldVoice) void this.warmUp() // the reactions must have the new voice too
-    const { silenceMs } = this.o
-    this.silenceMs = (typeof silenceMs === 'function' ? silenceMs() : silenceMs) ?? 20_000
+    this.silenceMs = read(this.o.silenceMs) ?? 20_000
     const oldModel = this.model
-    this.model = this.readModel()
+    this.model = read(this.o.model)
     // The old model unloads first: the graphics memory has no room for two. The greeting waits in line for it.
     if (this.model !== oldModel) this.replying = this.replying.then(() => this.unload(oldModel))
     this.personality = this.o.personality?.() ?? ''
@@ -465,12 +467,12 @@ export class TurnEngine {
   }
 
   // The list with the fresh facts. Over the limit, the oldest facts become one. The profile changes only when the merge succeeds, so no fact is lost.
-  private async mergeOldest<T extends PartnerFact>(current: () => T[], fresh: T[], limit: number, prompt: string, signal: AbortSignal, merged: (m: PartnerFact, old: T[]) => T) {
+  private async mergeOldest<T extends Remembered>(current: () => T[], fresh: T[], limit: number, prompt: string, signal: AbortSignal, merged: (m: Remembered, old: T[]) => T) {
     const all = [...current(), ...fresh]
     if (all.length <= limit) return all
     const old = all.slice(0, all.length - limit + 1)
     const merge = [{ role: 'system', content: prompt }, { role: 'user', content: old.map((f) => `${f.text} (「${f.quote}」)`).join('\n') }]
-    const m = JSON.parse(await this.chat(merge, FACT_FORMAT, signal)) as PartnerFact
+    const m = JSON.parse(await this.chat(merge, FACT_FORMAT, signal)) as Remembered
     if (!m.text || !m.quote) throw new Error('incomplete merge')
     // An edit or delete during the merge call wins: an old fact that changed means a merge of stale text, so try again later.
     if (old.some((f) => !fresh.includes(f) && !current().includes(f))) throw new Error('facts changed during the merge')
@@ -849,13 +851,6 @@ export class TurnEngine {
     }
   }
 
-  private readVoice() {
-    return typeof this.o.voice === 'function' ? this.o.voice() : this.o.voice
-  }
-
-  private readModel() {
-    return typeof this.o.model === 'function' ? this.o.model() : this.o.model
-  }
 
   // Settings screen: the names of all models installed in Ollama.
   async models() {
