@@ -842,7 +842,7 @@ test("app close stops a running card call, so the fact extraction goes first", a
   const profileFile = join(tmp(), "profile.json");
   const e = new TurnEngine({
     ollamaUrl: await fakeOllama(["こんにちは！", "いいね。"], memoryCard(() => [{ text: "Lives in Osaka.", quote: "大阪" }]), (b) =>
-      b.format && !("facts" in b.format.properties) ? 5000 : 0,
+      b.format && "fixed" in b.format.properties ? 5000 : 0,
     ),
     model: "x",
     profileFile,
@@ -1118,4 +1118,109 @@ test.each([
   ["Name:\nAge: 25", "Partner"],
 ])("the partner name of the personality %j is %s", (personality, name) => {
   expect(new TurnEngine({ ollamaUrl: "", model: "x", personality: () => personality }).partnerName).toBe(name);
+});
+
+// Partner facts: like memoryCard, but the extraction from partner lines (format with "partnerFacts") gets partner(lines).
+const partnerCard = (partner: (lines: string) => object[], learner: (lines: string) => object[] = () => [], merged?: { text: string; quote: string }) =>
+  (s: string, body: { format: { properties: object } }) =>
+    "partnerFacts" in body.format.properties ? { partnerFacts: partner(s) } : memoryCard(learner, merged)(s, body);
+const texts = (facts: { text: string }[]) => facts.map((f) => f.text);
+
+test("partner facts come from partner lines only, the learner's facts from learner lines only, in two lists", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const read = { partner: "", learner: "" };
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(
+      ["こんにちは！", "私は犬がいるよ。"],
+      partnerCard(
+        (lines) => ((read.partner = lines), [{ text: "Has a dog.", quote: "私は犬がいるよ。" }]),
+        (lines) => ((read.learner = lines), [{ text: "Has a cat.", quote: "猫がいます。" }]),
+      ),
+    ),
+    model: "x",
+    profileFile,
+  });
+  await e.start();
+  await e.say("猫がいます。");
+  await e.close();
+  expect(read).toEqual({ partner: "こんにちは！\n私は犬がいるよ。", learner: "猫がいます。" });
+  expect(profile(profileFile).facts).toMatchObject([{ text: "Has a cat.", quote: "猫がいます。" }]);
+  expect(profile(profileFile).partnerFacts).toMatchObject([{ text: "Has a dog.", quote: "私は犬がいるよ。" }]);
+});
+
+test("the oldest partner facts merge into one when the list goes over 15; the learner's facts stay as they are", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const partnerFacts = Array.from({ length: 15 }, (_, i) => ({ id: `p${i}`, text: `partner${i}`, quote: `q${i}` }));
+  writeFileSync(profileFile, JSON.stringify({ facts: [{ id: "f", text: "Has a cat.", quote: "猫", sessions: 5 }], partnerFacts }));
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(
+      ["こんにちは！", "いいね。"],
+      partnerCard(() => [{ text: "new1", quote: "n1" }, { text: "new2", quote: "n2" }], undefined, { text: "partner0 and partner1 and partner2", quote: "q0" }),
+    ),
+    model: "x",
+    profileFile,
+  });
+  await e.start();
+  await e.say("うん。");
+  await e.close();
+  const saved = profile(profileFile);
+  expect(texts(saved.partnerFacts)).toEqual(["partner0 and partner1 and partner2", ...texts(partnerFacts.slice(3)), "new1", "new2"]);
+  expect(saved.partnerFacts).toHaveLength(15);
+  expect(texts(saved.facts)).toEqual(["Has a cat."]);
+});
+
+test("the partner prompt lists the partner facts after the personality and says that the personality wins", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  writeFileSync(
+    profileFile,
+    JSON.stringify({ facts: [{ id: "f", text: "Has a cat.", quote: "猫", sessions: 5 }], partnerFacts: [{ id: "p", text: "Has a dog.", quote: "犬がいるよ。" }] }),
+  );
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["やあ！"]), model: "x", profileFile, personality: () => "Name: ユキ" });
+  await e.start();
+  expect(replyPrompt()).toMatch(/Name: ユキ\n[^\n]*personality wins[^\n]*\n- Has a dog\.\n[^\n]*about the user[^\n]*\n- Has a cat\./);
+});
+
+test("edit and delete of a partner fact change the profile file and the window's list, not the learner's facts", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const facts = [{ id: "same", text: "Has a cat.", quote: "猫", sessions: 5 }];
+  writeFileSync(profileFile, JSON.stringify({ facts, partnerFacts: [{ id: "same", text: "Has a dog.", quote: "犬" }, { id: "p2", text: "Likes ramen.", quote: "ラーメン" }] }));
+  const shown: string[][] = [];
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([]), model: "x", profileFile, onPartnerFacts: (f) => shown.push(texts(f)) });
+  e.editPartnerFact("same", " Has two dogs. ");
+  e.editPartnerFact("same", " ");
+  e.deletePartnerFact("p2");
+  expect(profile(profileFile)).toEqual({ facts, partnerFacts: [{ id: "same", text: "Has two dogs.", quote: "犬" }] });
+  expect(shown).toEqual([["Has two dogs.", "Likes ramen."], ["Has two dogs."]]);
+});
+
+test("a profile file without partner facts loads, and its facts stay when the first partner fact comes", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const facts = [{ text: "Lives in Osaka.", quote: "大阪", sessions: 5 }, { id: "b", text: "Has a cat.", quote: "猫", sessions: 1 }];
+  writeFileSync(profileFile, JSON.stringify({ facts }));
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["やあ！", "犬がいるよ。"], partnerCard(() => [{ text: "Has a dog.", quote: "犬がいるよ。" }])),
+    model: "x",
+    profileFile,
+  });
+  await e.start();
+  await e.say("うん。");
+  await e.close();
+  expect(e.transcript.filter((l) => l.role === "error")).toEqual([]);
+  expect(profile(profileFile).facts).toMatchObject([{ ...facts[0], sessions: 6 }, { ...facts[1], sessions: 2 }]);
+  expect(texts(profile(profileFile).partnerFacts)).toEqual(["Has a dog."]);
+});
+
+test("a bad answer for the learner's facts does not stop the partner facts", async () => {
+  const profileFile = join(tmp(), "profile.json");
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["やあ！", "犬がいるよ。"], (s, body) =>
+      "facts" in body.format.properties ? {} : partnerCard(() => [{ text: "Has a dog.", quote: "犬がいるよ。" }])(s, body),
+    ),
+    model: "x",
+    profileFile,
+  });
+  await e.start();
+  await e.say("うん。");
+  await e.close();
+  expect(texts(profile(profileFile).partnerFacts)).toEqual(["Has a dog."]);
 });

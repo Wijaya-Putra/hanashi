@@ -3,7 +3,7 @@ import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line } from '../main/engine'
-import { CONFIRM_SESSIONS, type Fact } from '../main/fact'
+import { CONFIRM_SESSIONS, type Fact, type PartnerFact } from '../main/fact'
 import { createMicGate } from './micGate'
 import { leaveMemory, newFacts } from './newFacts'
 import { changedPart } from './changedPart'
@@ -42,6 +42,10 @@ const api = (window as unknown as {
     editFact(id: string, to: string): Promise<void>
     deleteFact(id: string): Promise<void>
     onFacts(cb: (facts: Fact[], added: Fact[]) => void): void
+    partnerFacts(): Promise<PartnerFact[]>
+    editPartnerFact(id: string, to: string): Promise<void>
+    deletePartnerFact(id: string): Promise<void>
+    onPartnerFacts(cb: (partnerFacts: PartnerFact[]) => void): void
   }
 }).hanashi
 
@@ -69,12 +73,19 @@ async function openMic() {
   return stream
 }
 
+// A fact or a partner fact; only a fact can be new or unconfirmed.
 // The shadcn/ui Dialog keeps focus inside and closes on Escape. (Electron has no window.prompt.)
-function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
+type FactCardProps = {
+  f: PartnerFact
+  isNew?: boolean
+  left?: number // sessions until the fact is confirmed
+  edit: (id: string, to: string) => Promise<void>
+  remove: (id: string) => Promise<void>
+}
+function FactCard({ f, isNew = false, left = 0, edit, remove }: FactCardProps) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const canSave = draft.trim() !== '' && draft.trim() !== f.text // an empty or unchanged text saves nothing
-  const left = CONFIRM_SESSIONS - f.sessions
   const pill = 'min-h-11 rounded-[22px] px-5'
   return (
     <Card className="flex-row items-start gap-3.5 border-line px-4 py-3.5 shadow-none">
@@ -94,7 +105,7 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
         <Button variant="ghost" size="icon-lg" aria-label="Edit fact" className="text-ink-2" onClick={() => (setDraft(f.text), setEditing(true))}>
           <Pencil />
         </Button>
-        <Button variant="ghost" size="icon-lg" aria-label="Delete fact" className="text-red-ink" onClick={() => api.deleteFact(f.id)}>
+        <Button variant="ghost" size="icon-lg" aria-label="Delete fact" className="text-red-ink" onClick={() => remove(f.id)}>
           <Trash2 />
         </Button>
       </div>
@@ -105,7 +116,7 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
             onSubmit={(e) => {
               e.preventDefault()
               if (!canSave) return // Enter in the text box submits too
-              void api.editFact(f.id, draft)
+              void edit(f.id, draft)
               setEditing(false)
             }}
           >
@@ -123,7 +134,7 @@ function FactCard({ f, isNew }: { f: Fact; isNew: boolean }) {
               <span lang="ja" className="font-jp text-base">「{f.quote}」</span>
             </div>
             <DialogFooter className="items-center border-t border-line-soft pt-1.5 sm:justify-start">
-              <Button type="button" variant="ghost" className={`${pill} mr-auto px-3 text-red-ink`} onClick={() => (void api.deleteFact(f.id), setEditing(false))}>
+              <Button type="button" variant="ghost" className={`${pill} mr-auto px-3 text-red-ink`} onClick={() => (void remove(f.id), setEditing(false))}>
                 Delete fact
               </Button>
               <Button type="button" variant="outline" className={`${pill} border-line-strong bg-card shadow-none`} onClick={() => setEditing(false)}>
@@ -169,7 +180,7 @@ function Sidebar({ memory, go, newFactCount }: { memory: boolean; go: (memory: b
   )
 }
 
-function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) {
+function Memory({ facts, partnerFacts, newFactIds }: { facts: Fact[]; partnerFacts: PartnerFact[]; newFactIds: string[] }) {
   const [unconfirmedOnly, setUnconfirmedOnly] = useState(false)
   const unconfirmed = facts.filter((f) => f.sessions < CONFIRM_SESSIONS)
   const filter = 'h-9 rounded-[18px]! border border-line-strong bg-card px-3.5 text-[13px] font-normal data-[state=on]:bg-ink data-[state=on]:text-paper'
@@ -178,7 +189,7 @@ function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) 
       <header className="flex flex-wrap items-end gap-x-6 gap-y-4">
         <div className="mr-auto flex flex-col gap-1">
           <h1 className="text-[26px] font-semibold">What Hanashi remembers</h1>
-          <p className="text-muted-foreground">Every fact the partner uses about you. Edit or delete anything.</p>
+          <p className="text-muted-foreground">Every fact the partner uses about you and about itself. Edit or delete anything.</p>
         </div>
         <div className="flex min-w-[300px] flex-col gap-1.5">
           <div className="flex justify-between gap-3 text-[12px] text-muted-foreground">
@@ -203,9 +214,19 @@ function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) 
           </ToggleGroup>
         </div>
         {(unconfirmedOnly ? unconfirmed : facts).map((f) => (
-          <FactCard key={f.id} f={f} isNew={newFactIds.includes(f.id)} />
+          <FactCard key={f.id} f={f} isNew={newFactIds.includes(f.id)} left={CONFIRM_SESSIONS - f.sessions} edit={api.editFact} remove={api.deleteFact} />
         ))}
         {!facts.length && <p className="text-muted-foreground">No facts yet.</p>}
+      </section>
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-[15px] font-semibold">About the partner</h2>
+          <p className="text-[13px] text-muted-foreground">What your partner said about itself. The personality wins when the two conflict.</p>
+        </div>
+        {partnerFacts.map((f) => (
+          <FactCard key={f.id} f={f} edit={api.editPartnerFact} remove={api.deletePartnerFact} />
+        ))}
+        {!partnerFacts.length && <p className="text-muted-foreground">Nothing yet.</p>}
       </section>
     </main>
   )
@@ -213,6 +234,7 @@ function Memory({ facts, newFactIds }: { facts: Fact[]; newFactIds: string[] }) 
 
 function App() {
   const [facts, setFacts] = useState<Fact[]>([])
+  const [partnerFacts, setPartnerFacts] = useState<PartnerFact[]>([])
   const [newFactIds, setNewFactIds] = useState<string[]>([])
   const seenOnOpen = useRef<string[]>([]) // new-fact ids when Memory was opened
   const [memory, setMemory] = useState(false)
@@ -254,6 +276,8 @@ function App() {
     api.onTranscript(setLines)
     api.onAudio(enqueue)
     api.facts().then(setFacts)
+    api.onPartnerFacts(setPartnerFacts)
+    api.partnerFacts().then(setPartnerFacts)
     api.onPartnerName(setPartner)
     api.partnerName().then(setPartner)
     api.onFacts((f, added) => {
@@ -311,7 +335,7 @@ function App() {
     if (memory && !toMemory) setNewFactIds((n) => leaveMemory(n, seenOnOpen.current))
     setMemory(toMemory)
   }
-  if (memory) return shell(<Memory facts={facts} newFactIds={newFactIds} />)
+  if (memory) return shell(<Memory facts={facts} partnerFacts={partnerFacts} newFactIds={newFactIds} />)
 
   return shell(
     <div className="flex min-w-0 flex-1 flex-col">

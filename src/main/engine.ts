@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { CONFIRM_SESSIONS, Fact } from './fact'
+import { CONFIRM_SESSIONS, Fact, PartnerFact } from './fact'
 import { loadProfile, saveProfile } from './profile'
 
 export type Card = { fixed: string; note: string; tag: string }
@@ -29,6 +29,7 @@ type Opts = {
   personality?: () => string // who the partner is; read at each session start, so a change never applies during a session
   onPartnerName?: (name: string) => void // a session starts: the partner name for the window
   onFacts?: (facts: Fact[], added: Fact[]) => void // profile changed: all facts, plus the new ones for the notice
+  onPartnerFacts?: (partnerFacts: PartnerFact[]) => void // the partner facts changed: all of them, no notice
 }
 
 const SYSTEM =
@@ -47,6 +48,11 @@ const EXTRACT =
 const PROFILE_LIMIT = 30 // facts; about 400 tokens in the prompt
 const MERGE =
   'Merge these facts about a learner into one short English line. Return JSON. "text": the merged line. "quote": the most useful source quote of these facts.'
+const EXTRACT_PARTNER =
+  'These are lines that a conversation partner said in Japanese to a learner. List new facts that the partner told about itself: family, home, work, likes, habits, experiences, plans. Return JSON. "partnerFacts": a list. Each has "text": one short English line about the partner, and "quote": the exact words of the partner. Skip questions and everything the partner says about the learner. Skip facts in the known list. Return an empty list when there is no new fact.'
+const PARTNER_PROFILE_LIMIT = 15 // partner facts
+const MERGE_PARTNER =
+  'Merge these facts that a conversation partner told about itself into one short English line. Return JSON. "text": the merged line. "quote": the most useful source quote of these facts.'
 const FACT_FORMAT = {
   type: 'object',
   properties: { text: { type: 'string' }, quote: { type: 'string' } },
@@ -58,6 +64,13 @@ const FACTS_FORMAT = {
     facts: { type: 'array', items: FACT_FORMAT },
   },
   required: ['facts'],
+}
+const PARTNER_FACTS_FORMAT = {
+  type: 'object',
+  properties: {
+    partnerFacts: { type: 'array', items: FACT_FORMAT },
+  },
+  required: ['partnerFacts'],
 }
 const CARD_FORMAT = {
   type: 'object',
@@ -91,7 +104,9 @@ export class TurnEngine {
   private summarized = 0
   private file?: string
   facts: Fact[] = []
+  partnerFacts: PartnerFact[] = [] // what the partner said about itself
   private extracted = 0 // user lines before this transcript index are extracted
+  private partnerExtracted = 0 // the same for partner lines
   private extractDue = false
   private extractCall?: AbortController
   private personality = ''
@@ -103,7 +118,9 @@ export class TurnEngine {
     this.personality = o.personality?.() ?? '' // the window shows the name before the first session
     if (o.profileFile) {
       try {
-        this.facts = loadProfile(o.profileFile)
+        const profile = loadProfile(o.profileFile)
+        this.facts = profile.facts
+        this.partnerFacts = profile.partnerFacts
       } catch (e) {
         // No memory this session, and the file stays as it is, so the user can fix it.
         this.transcript.push({ role: 'error', text: `The profile file ${o.profileFile} is broken (${(e as Error).message}). Fix or delete it and restart the app.` })
@@ -202,39 +219,58 @@ export class TurnEngine {
     }
   }
 
-  // Facts from the user lines since the last run go into the profile file. The next say() stops it; it runs again later.
+  // Facts and partner facts from the lines since the last run go into the profile file. The next say() stops it; it runs again later.
   private async extract() {
     if (!this.o.profileFile) return
     this.extractCall?.abort()
     const ctl = (this.extractCall = new AbortController())
     const upTo = this.transcript.length
-    const lines = this.transcript.slice(this.extracted, upTo).filter((l) => l.role === 'user').map((l) => l.text)
-    try {
-      if (lines.length) {
-        const known = this.facts.map((f) => f.text).join('\n')
-        const messages = [{ role: 'system', content: `${EXTRACT}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
-        const { facts } = JSON.parse(await this.chat(messages, FACTS_FORMAT, ctl.signal)) as { facts: Fact[] }
-        const fresh: Fact[] = facts.filter((f) => f.text && f.quote).map((f) => ({ id: randomUUID(), text: f.text, quote: f.quote, sessions: 0 }))
-        let next = [...this.facts, ...fresh]
-        if (next.length > PROFILE_LIMIT) {
-          // The oldest facts become one. The profile changes only when the merge succeeds, so no fact is lost.
-          const old = next.slice(0, next.length - PROFILE_LIMIT + 1)
-          const merge = [{ role: 'system', content: MERGE }, { role: 'user', content: old.map((f) => `${f.text} (「${f.quote}」)`).join('\n') }]
-          const m = JSON.parse(await this.chat(merge, FACT_FORMAT, ctl.signal)) as Fact
-          if (!m.text || !m.quote) throw new Error('incomplete merge')
-          // An edit or delete during the merge call wins: an old fact that changed means a merge of stale text, so try again later.
-          if (old.some((f) => !fresh.includes(f) && !this.facts.includes(f))) throw new Error('facts changed during the merge')
-          const keep = (f: Fact) => !old.includes(f)
-          next = [{ id: randomUUID(), text: m.text, quote: m.quote, sessions: Math.min(...old.map((f) => f.sessions)) }, ...this.facts.filter(keep), ...fresh.filter(keep)]
-        }
-        this.setFacts(next, fresh.filter((f) => next.includes(f)))
-      }
-      this.extracted = upTo
-      this.extractDue = false
-    } catch {
-      if (!ctl.signal.aborted) this.extractDue = false // a bad answer: the next run (turn 10 more, or close) tries these lines again
-    }
+    const failed = () => {} // a bad answer: the next run (turn 10 more, or close) tries these lines again
+    await this.learnFacts(upTo, ctl.signal).catch(failed)
+    if (!ctl.signal.aborted) await this.learnPartnerFacts(upTo, ctl.signal).catch(failed)
+    if (!ctl.signal.aborted) this.extractDue = false
     if (this.extractCall === ctl) this.extractCall = undefined
+  }
+
+  private async learnFacts(upTo: number, signal: AbortSignal) {
+    const lines = this.transcript.slice(this.extracted, upTo).filter((l) => l.role === 'user').map((l) => l.text)
+    if (lines.length) {
+      const known = this.facts.map((f) => f.text).join('\n')
+      const messages = [{ role: 'system', content: `${EXTRACT}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
+      const { facts } = JSON.parse(await this.chat(messages, FACTS_FORMAT, signal)) as { facts: Fact[] }
+      const fresh: Fact[] = facts.filter((f) => f.text && f.quote).map((f) => ({ id: randomUUID(), text: f.text, quote: f.quote, sessions: 0 }))
+      const next = await this.mergeOldest(() => this.facts, fresh, PROFILE_LIMIT, MERGE, signal, (m, old) => ({ ...m, sessions: Math.min(...old.map((f) => f.sessions)) }))
+      this.setFacts(next, fresh.filter((f) => next.includes(f)))
+    }
+    this.extracted = upTo
+  }
+
+  // A separate call that sees only the partner lines, so the two lists never mix.
+  private async learnPartnerFacts(upTo: number, signal: AbortSignal) {
+    const lines = this.transcript.slice(this.partnerExtracted, upTo).filter((l) => l.role === 'partner').map((l) => l.text)
+    // A launch without talk keeps nothing.
+    if (lines.length && this.transcript.some((l) => l.role === 'user')) {
+      const known = [this.personality, ...this.partnerFacts.map((f) => f.text)].join('\n')
+      const messages = [{ role: 'system', content: `${EXTRACT_PARTNER}\nKnown:\n${known}` }, { role: 'user', content: lines.join('\n') }]
+      const { partnerFacts } = JSON.parse(await this.chat(messages, PARTNER_FACTS_FORMAT, signal)) as { partnerFacts: PartnerFact[] }
+      const fresh: PartnerFact[] = partnerFacts.filter((f) => f.text && f.quote).map((f) => ({ id: randomUUID(), text: f.text, quote: f.quote }))
+      this.setPartnerFacts(await this.mergeOldest(() => this.partnerFacts, fresh, PARTNER_PROFILE_LIMIT, MERGE_PARTNER, signal, (m) => m))
+    }
+    this.partnerExtracted = upTo
+  }
+
+  // The list with the fresh facts. Over the limit, the oldest facts become one. The profile changes only when the merge succeeds, so no fact is lost.
+  private async mergeOldest<T extends PartnerFact>(current: () => T[], fresh: T[], limit: number, prompt: string, signal: AbortSignal, merged: (m: PartnerFact, old: T[]) => T) {
+    const all = [...current(), ...fresh]
+    if (all.length <= limit) return all
+    const old = all.slice(0, all.length - limit + 1)
+    const merge = [{ role: 'system', content: prompt }, { role: 'user', content: old.map((f) => `${f.text} (「${f.quote}」)`).join('\n') }]
+    const m = JSON.parse(await this.chat(merge, FACT_FORMAT, signal)) as PartnerFact
+    if (!m.text || !m.quote) throw new Error('incomplete merge')
+    // An edit or delete during the merge call wins: an old fact that changed means a merge of stale text, so try again later.
+    if (old.some((f) => !fresh.includes(f) && !current().includes(f))) throw new Error('facts changed during the merge')
+    const keep = (f: T) => !old.includes(f)
+    return [merged({ id: randomUUID(), text: m.text, quote: m.quote }, old), ...current().filter(keep), ...fresh.filter(keep)]
   }
 
   // Memory screen and notice: facts are found by their id, so a merge or delete in between cannot hit the wrong fact.
@@ -246,10 +282,28 @@ export class TurnEngine {
     this.setFacts(this.facts.filter((f) => f.id !== id))
   }
 
+  editPartnerFact(id: string, to: string) {
+    if (to.trim()) this.setPartnerFacts(this.partnerFacts.map((f) => (f.id === id ? { ...f, text: to.trim() } : f)))
+  }
+
+  deletePartnerFact(id: string) {
+    this.setPartnerFacts(this.partnerFacts.filter((f) => f.id !== id))
+  }
+
   private setFacts(facts: Fact[], added: Fact[] = []) {
     this.facts = facts
-    if (this.o.profileFile) saveProfile(this.o.profileFile, facts)
+    this.saveFacts()
     this.o.onFacts?.(facts, added)
+  }
+
+  private setPartnerFacts(partnerFacts: PartnerFact[]) {
+    this.partnerFacts = partnerFacts
+    this.saveFacts()
+    this.o.onPartnerFacts?.(partnerFacts)
+  }
+
+  private saveFacts() {
+    if (this.o.profileFile) saveProfile(this.o.profileFile, { facts: this.facts, partnerFacts: this.partnerFacts })
   }
 
   private async summarize() {
@@ -457,6 +511,7 @@ export class TurnEngine {
     return [
       SYSTEM + this.focus(),
       ...(this.personality ? ['Who you are. Never contradict this:', this.personality] : []),
+      ...(this.partnerFacts.length ? ['What you said about yourself in earlier talks. When a line conflicts with your personality, the personality wins:', ...this.partnerFacts.map((f) => `- ${f.text}`)] : []),
       ...(facts.length ? ['What you know about the user:', ...facts] : []),
       ...(past.length ? ['Earlier sessions, oldest first:', ...past] : []),
     ].join('\n')
