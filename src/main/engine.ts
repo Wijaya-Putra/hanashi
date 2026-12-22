@@ -17,6 +17,7 @@ class VoiceNotFound extends Error {}
 class OllamaFailed extends Error {}
 
 type Voice = { url: string; name: string }
+type Reaction = { text: string; audio: Uint8Array }
 
 type Opts = {
   ollamaUrl: string
@@ -37,8 +38,15 @@ type Opts = {
   onFacts?: (facts: Fact[], added: Fact[]) => void // profile changed: all facts, plus the new ones for the notice
 }
 
-const SYSTEM =
-  'あなたは日本語の会話パートナーです。N5からN4の簡単な日本語で、短く答えて、もっと詳しく聞いてください。相手の丁寧さ（です・ます／くだけた形）に合わせてください。会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。'
+const SYSTEM = [
+  'あなたは相手の友だちです。先生でもインタビュアーでもありません。N5からN4の簡単な日本語で、一回に一文か二文だけ話してください。',
+  'いつもタメ口で話してください。相手が「です・ます」で話しても、あなたは「です・ます」を使わないでください。',
+  '「いいね」「まじで？」「そうなんだ」のように友だちらしく反応して、自分の気持ちや意見も言ってください。悲しい話には、やさしく反応してください。',
+  '質問は、本当に知りたい時だけ、一つだけしてください。質問した次の返事では、質問しないで、感想や自分の話で終わってください。例:「ラーメン、いいね！私もみそラーメンが大好き。」',
+  '相手の短い答えが二回続いたら（「はい」など）、答えの短さには何も言わないで、その話題をやめて、相手について覚えていることから新しい話題を始めてください。',
+  '相手の生活や気分について話してください。日本語の勉強や上達については聞かないでください。',
+  '会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。',
+].join('')
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
 const GOODBYE = '（相手は今日の会話を終わります。短い別れのあいさつを一つだけ言ってください。質問はしないでください。）'
 const CHECK_IN =
@@ -101,8 +109,8 @@ export class TurnEngine {
   private cardCall?: AbortController
   private silence?: NodeJS.Timeout
   private voiceEnd = 0 // time when the last audio sent to the window stops playing
-  private reactions: Uint8Array[] = [] // the audio of each reaction, made at launch
-  private lastReaction?: Uint8Array
+  private reactions: Reaction[] = [] // made at launch
+  private lastReaction?: Reaction
   summary = '' // rolling summary of the lines before `summarized`
   private summarized = 0
   private file?: string
@@ -236,8 +244,8 @@ export class TurnEngine {
     const { signal } = this.replyCall
     const r = (this.replying = this.replying.then(() => {
       if (signal.aborted) return
-      if (spoken) this.react()
-      return this.reply(signal, extra)
+      const reaction = spoken ? this.react() : undefined
+      return this.reply(signal, extra, reaction)
     }))
     await r
     if (this.replying !== r) return // a newer reply in line starts the idle work after it
@@ -383,7 +391,8 @@ export class TurnEngine {
     const next = others[Math.floor(Math.random() * others.length)]
     if (!next) return
     this.lastReaction = next
-    this.play(next)
+    this.play(next.audio)
+    return next.text
   }
 
   // The user started to speak: no check-in or new topic now.
@@ -540,7 +549,7 @@ export class TurnEngine {
 
   // The partner prompt with what the partner remembers about the user.
   private system() {
-    const facts = this.facts.map((f) => `- ${f.text}${f.sessions < CONFIRM_SESSIONS ? ' (unconfirmed: ask the user「〜ですよね？」before you rely on it)' : ''}`)
+    const facts = this.facts.map((f) => `- ${f.text}${f.sessions < CONFIRM_SESSIONS ? ' (unconfirmed: ask the user「〜だよね？」before you rely on it)' : ''}`)
     const past = this.pastSummaries.map((s) => `- ${s}`)
     return [
       SYSTEM + MOOD_PROMPT + this.focus(),
@@ -551,7 +560,7 @@ export class TurnEngine {
   }
 
   // The history is read when the reply starts, so a reply that waited in line sees the replies before it.
-  private async reply(signal: AbortSignal, extra?: Message) {
+  private async reply(signal: AbortSignal, extra?: Message, reaction?: string) {
     this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
     let written = ''
     const mood = new MoodReader()
@@ -563,20 +572,16 @@ export class TurnEngine {
       voiceQueue.catch(() => {}) // handled below, after the partner line
     }
     try {
-      for await (const part of this.chatStream([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])], signal)) {
-        const text = mood.add(part)
+      const answer = withoutMood(this.chatStream([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])], signal), mood)
+      for await (const text of reaction ? withoutRepeat(answer, reaction) : answer) {
         written += text
         // One voice request per sentence, as soon as the sentence is complete.
         sentences.add(text).forEach(enqueue)
       }
-      const rest = mood.end()
-      written += rest
-      sentences.add(rest).forEach(enqueue)
       sentences.end().forEach(enqueue)
     } catch (e) {
       failed = e
     }
-    written += mood.end()
     // After a failure the text so far stays: its complete sentences are already on the way to the voice.
     const text = clean(written)
     if (text || !failed) this.push({ role: 'partner', text, ...(mood.mood && { mood: mood.mood }) })
@@ -612,7 +617,7 @@ export class TurnEngine {
       const id = await this.voiceId(v)
       for (const text of REACTIONS) {
         // One failed reaction is left out; the others still play.
-        await this.synthesize(v, id, text).then((audio) => this.reactions.push(audio), () => {})
+        await this.synthesize(v, id, text).then((audio) => this.reactions.push({ text, audio }), () => {})
       }
     } catch {
       // The talk works without reactions. The first line loads the voice instead.
@@ -650,6 +655,39 @@ export class TurnEngine {
     const ms = audio.length > 44 ? ((audio.length - 44) / Buffer.from(audio).readUInt32LE(28)) * 1000 : 0
     this.voiceEnd = Math.max(this.voiceEnd, Date.now()) + ms
     this.o.onAudio?.(audio)
+  }
+}
+
+// The reply text after its mood mark. The reader keeps the mood.
+async function* withoutMood(parts: AsyncIterable<string>, mood: MoodReader) {
+  try {
+    for await (const part of parts) yield mood.add(part)
+  } finally {
+    yield mood.end() // the stream ended or failed early
+  }
+}
+
+// The learner just heard the reaction, so the reply must not open with the same word again (へえ… へえ、).
+// It holds the first characters back until they can no longer be that word. A reply that is only that word stays.
+async function* withoutRepeat(parts: AsyncIterable<string>, reaction: string) {
+  const word = reaction.startsWith('へ') ? 'へ[えぇー〜]+' : '(?:うん)+'
+  const undecided = new RegExp(`^\\s*(?:${word})?[うへ]?[、。！？!?…\\s]*$`)
+  const repeat = new RegExp(`^\\s*${word}[、。！？!?…\\s]+`)
+  let start: string | undefined = ''
+  try {
+    for await (const part of parts) {
+      if (start === undefined) {
+        yield part
+        continue
+      }
+      start += part
+      if (undecided.test(start)) continue
+      const text: string = start.replace(repeat, '')
+      start = undefined
+      yield text
+    }
+  } finally {
+    if (start) yield start // the stream ended or failed early
   }
 }
 
