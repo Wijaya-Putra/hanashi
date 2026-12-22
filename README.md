@@ -11,6 +11,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 - The partner speaks first, leads the talk, and mirrors your register (polite or casual).
 - Voice detection ends your turn when you stop speaking. A push-to-talk key is optional. You can also type.
 - The partner makes a short sound such as うん right after you speak, then replies. Measured on the test laptop with other programs closed (medians): the sound comes 1.3 seconds after you stop, and the reply after 2.5 seconds. With other programs open and little free RAM, the reply took 3.1 to 7.4 seconds. See [bench/README.md](bench/README.md#reply-time-issue-43).
+- Each reply has a mood (normal, happy, calm, sad, teasing or sleepy). The voice uses its style nearest to the mood, or its first style when it has no such style.
 - A draft correction card under each of your lines: the fixed sentence, one English note, and a grammar tag. Casual forms are not mistakes.
 - After 20 seconds of silence, the partner checks in once: it asks if you are still there and offers help or a new topic. After 20 more seconds it opens one new topic from its memory of you. Then it waits for you.
 - A furigana switch, and a translate button on each partner line.

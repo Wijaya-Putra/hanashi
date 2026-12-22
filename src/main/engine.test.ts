@@ -171,8 +171,26 @@ async function fakeVoice(audio: string | Buffer | ((text: string) => string | Bu
       if (u.pathname === "/speakers")
         res.end(
           JSON.stringify([
-            { name: "まお", styles: [{ name: "ノーマル", id: 7 }] },
-            { name: "コハク", styles: [{ name: "ノーマル", id: 9 }] },
+            {
+              name: "まお",
+              styles: [
+                { name: "ノーマル", id: 7 },
+                { name: "ふつー", id: 70 },
+                { name: "あまあま", id: 71 },
+                { name: "おちつき", id: 72 },
+                { name: "からかい", id: 73 },
+                { name: "せつなめ", id: 74 },
+              ],
+            },
+            {
+              name: "コハク",
+              styles: [
+                { name: "ノーマル", id: 9 },
+                { name: "あまあま", id: 91 },
+                { name: "せつなめ", id: 92 },
+                { name: "ねむたい", id: 93 },
+              ],
+            },
           ]),
         );
       else if (u.pathname === "/audio_query") {
@@ -1165,4 +1183,169 @@ test.each([
   ["Name:\nAge: 25", "Partner"],
 ])("the partner name of the personality %j is %s", (personality, name) => {
   expect(new TurnEngine({ ollamaUrl: "", model: "x", personality: () => personality }).partnerName).toBe(name);
+});
+
+test.each([
+  ["まお", "normal", 7],
+  ["まお", "happy", 71],
+  ["まお", "calm", 72],
+  ["まお", "sad", 74],
+  ["まお", "teasing", 73],
+  ["まお", "sleepy", 7], // no such style: the first one
+  ["コハク", "happy", 91],
+  ["コハク", "calm", 9],
+  ["コハク", "sad", 92],
+  ["コハク", "teasing", 9],
+  ["コハク", "sleepy", 93],
+])("%s speaks every sentence of a %s reply with style %i, and the window gets the mood", async (name, mood, id) => {
+  const voice = await fakeVoice();
+  const shown: Line[][] = [];
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([`[${mood}] そうだね。どうして？`]),
+    model: "x",
+    voice: { url: voice.url, name },
+    onChange: (t) => shown.push(t),
+  });
+  await e.start();
+  voice.close();
+  expect(shown.at(-1)).toEqual([{ role: "partner", text: "そうだね。どうして？", mood }]);
+  expect(voice.spoken).toEqual(["そうだね。", "どうして？"]);
+  expect(voice.calls.filter((c) => c.startsWith("/synthesis"))).toEqual([`/synthesis?speaker=${id}`, `/synthesis?speaker=${id}`]);
+});
+
+test("each reply has its own mood, and the model sees its earlier marks, so it keeps writing them", async () => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["[happy] やあ。", "[sad] そうか。", "うん。", "ね。"]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  await e.start();
+  for (const line of ["あ", "い", "う"]) await e.say(line);
+  voice.close();
+  expect(voice.calls.filter((c) => c.startsWith("/synthesis"))).toEqual([71, 74, 7, 7].map((id) => `/synthesis?speaker=${id}`));
+  const last = requests.filter((r) => r.stream).at(-1)!;
+  expect(last.messages.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual(["[happy] やあ。", "[sad] そうか。", "うん。"]);
+  expect(last.messages[0].content).toContain("[teasing]");
+});
+
+test("the session summary call gets no mood marks", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["[happy] やあ。", "[sad] そうか。", "Summary."]), model: "x", sessionDir: mkdtempSync(join(tmpdir(), "hanashi-")) });
+  await e.start();
+  await e.say("あ");
+  await e.close();
+  const call = requests.find((r) => !r.stream && !r.format && r.messages.length)!;
+  expect(call.messages.slice(1).map((m) => m.content)).toEqual(["やあ。", "あ", "そうか。"]);
+});
+
+test("the first sentence is spoken as soon as it is complete, also when the mood mark comes in parts", async () => {
+  const voice = await fakeVoice();
+  let model: ServerResponse | undefined;
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([(res) => (model = res).write(streamed("[hap"))]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  const reply = e.start();
+  await vi.waitFor(() => expect(model).toBeDefined());
+  model!.write(streamed("py"));
+  model!.write(streamed("] いいね。"));
+  await vi.waitFor(() => expect(voice.calls).toContain("/synthesis?speaker=71"));
+  expect(voice.spoken).toEqual(["いいね。"]);
+  model!.end(streamed("どこ？") + DONE);
+  await reply;
+  voice.close();
+  expect(e.transcript).toEqual([{ role: "partner", text: "いいね。どこ？", mood: "happy" }]);
+});
+
+// Each reply comes in parts of 1 to 6 characters, and in one piece.
+test.each([
+  ["no mark", "いいね。", undefined],
+  ["an unknown mood", "[excited] いいね。", undefined],
+  ["an empty mark", "[] いいね。", undefined],
+  ["a Japanese mood", "[嬉しい] いいね。", undefined],
+  ["a Japanese mood in other brackets", "【楽しい】いいね。", undefined],
+  ["other letter case and spaces", " [ Happy ]\nいいね。", "happy"],
+  ["full-width brackets", "［happy］いいね。", "happy"],
+  ["round brackets", "（happy）いいね。", "happy"],
+  ["bold", "**[happy]** いいね。", "happy"],
+  ["emphasis", "_[happy]_ いいね。", "happy"],
+  ["a label", "[mood: happy] いいね。", "happy"],
+  ["a label without brackets", "mood: happy\nいいね。", "happy"],
+  ["an unknown mood with a label", "Mood: excited\nいいね。", undefined],
+  ["JSON", '{"mood": "happy"} いいね。', "happy"],
+  ["no brackets", "happy いいね。", "happy"],
+  ["no brackets and no space", "happyいいね。", "happy"],
+  ["an unknown mood without brackets", "excited いいね。", undefined],
+  ["no closing bracket", "[happy いいね。", "happy"],
+  ["no opening bracket", "happy] いいね。", "happy"],
+  ["no closing bracket, unknown mood", "[excited いいね。", undefined],
+  ["no opening bracket, unknown mood", "excited] いいね。", undefined],
+  ["double brackets", "[[happy]] いいね。", "happy"],
+  ["a tag", "<happy>いいね。", "happy"],
+  ["an end mark inside", "[happy!] いいね。", "happy"],
+  ["a full-width end mark inside", "[happy！] いいね。", "happy"],
+  ["two marks", "[happy][sad] いいね。", "happy"],
+  ["two moods in one mark", "[happy/teasing] いいね。", "happy"],
+  ["a mark that looks like a link", "[happy](sad) いいね。", "happy"],
+  ["the mark again at the end", "[happy] いいね。[happy]", "happy"],
+  ["a closing tag", "[happy] いいね。[/happy]", "happy"],
+])("a mood mark never reaches the voice or the transcript: %s", async (_name, reply, mood) => {
+  for (const size of [1, 2, 3, 4, 5, 6, 99]) {
+    const voice = await fakeVoice();
+    const e = new TurnEngine({
+      ollamaUrl: await fakeOllama([
+        (res) => {
+          for (let i = 0; i < reply.length; i += size) res.write(streamed(reply.slice(i, i + size)));
+          res.end(DONE);
+        },
+      ]),
+      model: "x",
+      voice: { url: voice.url, name: "まお" },
+    });
+    await e.start();
+    voice.close();
+    server!.close();
+    expect(e.transcript, `parts of ${size}`).toEqual([{ role: "partner", text: "いいね。", mood }]);
+    expect(voice.spoken, `parts of ${size}`).toEqual(["いいね。"]);
+    expect(voice.calls.at(-1)).toBe(`/synthesis?speaker=${mood ? 71 : 7}`);
+  }
+});
+
+test("a mood mark before a later sentence is removed too, and the first mood counts", async () => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["[sad] そうか。[calm] 大丈夫？(happy)よし。[excited]ね。"]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  await e.start();
+  voice.close();
+  expect(voice.spoken).toEqual(["そうか。", "大丈夫？", "よし。", "ね。"]);
+  expect(e.transcript).toEqual([{ role: "partner", text: "そうか。 大丈夫？よし。ね。", mood: "sad" }]);
+});
+
+test.each(["[", "[hap", "hap", "[happy", "[happy]"])("a reply that stops inside or right after the mood mark shows only the error: %s", async (reply) => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([(res) => res.end(streamed(reply))]), model: "x", voice: { url: voice.url, name: "まお" } });
+  await e.start();
+  voice.close();
+  expect(voice.spoken).toEqual([]);
+  expect(e.transcript).toEqual([{ role: "error", text: expect.stringMatching(/Ollama/) }]);
+});
+
+test.each([
+  ["OK、行こう。", "OK、行こう。"],
+  ["OK", "OK"],
+  ["Tシャツ？", "Tシャツ？"],
+  ["iPhone いいね。", "iPhone いいね。"],
+  ["Happy birthday！", "Happy birthday！"],
+  ["[これ](https://a.jp)いいね。", "これいいね。"],
+  ["[OK](https://a.jp)", "OK"],
+  ["「いいね」って？", "「いいね」って？"],
+  ["[笑]いいね。", "[笑]いいね。"],
+])("a reply without a mood mark keeps its first words: %s", async (reply, text) => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([reply]), model: "x" });
+  await e.start();
+  expect(e.transcript).toEqual([{ role: "partner", text }]);
 });
