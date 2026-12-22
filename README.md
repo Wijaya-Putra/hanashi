@@ -43,7 +43,7 @@ npm install
 npm run dev
 ```
 
-The app starts Ollama, AivisSpeech, and whisper-server when they are down. It stops them again when you close the window. If a service does not start, the transcript shows an error line. The first reply can take about 15 seconds, because Ollama loads the model first.
+The app starts Ollama, AivisSpeech, and whisper-server when they are down. It stops them again when you close the window, and it unloads the model to free the graphics memory. If a service does not start, the transcript shows an error line. The first reply can take about 15 seconds, because Ollama loads the model first.
 
 If Ollama gives an error, close Chrome and other programs that use the graphics card, then try again.
 
