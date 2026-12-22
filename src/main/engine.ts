@@ -7,6 +7,7 @@ import { loadProfile, saveProfile } from './profile'
 export type Card = { fixed: string; note: string; tag: string }
 export type Ruby = { text: string; reading: string }[]
 export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card; translation?: string; ruby?: Ruby }
+export type Message = { role: string; content: string } // one message to the model
 
 class VoiceNotFound extends Error {}
 // Ollama answered, but with an error (for example, the model failed to load).
@@ -20,7 +21,7 @@ type Opts = {
   voice?: Voice
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
-  onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order
+  onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order; a reaction is a WAV of its own, right before the reply
   silenceMs?: number // silence after the partner stops talking that brings an easier question (default 8000)
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
   profileFile?: string // remembered facts about the user; no file means no memory
@@ -137,7 +138,8 @@ export class TurnEngine {
     return this.priority({ role: 'user', content: GREET })
   }
 
-  async say(text: string) {
+  // A spoken line brings a reaction before its reply; a typed line does not.
+  async say(text: string, spoken = false) {
     this.cancelSilence()
     const line: Line = { role: 'user', text }
     // A session counts for fact confirmation only when the user talks: at the first user line, every fact is one session older.
@@ -146,19 +148,23 @@ export class TurnEngine {
     this.pending.push(line)
     const turns = this.transcript.filter((l) => l.role === 'user').length
     if (turns % EXTRACT_EVERY === 0) this.extractDue = true
-    await this.priority()
+    await this.priority(undefined, spoken)
     if (turns % SUMMARY_EVERY === 0) void this.summarize()
   }
 
   // A reply goes first. Ollama runs one request at a time, so running idle calls stop and run again after the reply.
   // Replies wait in line, so a line said during the silence question gets its reply after that question.
-  private async priority(extra?: { role: string; content: string }) {
+  // The reaction waits in the same line, so it always comes right before its own reply. With no reply in line it plays at once.
+  private async priority(extra?: Message, spoken = false) {
     this.cardCall?.abort()
     this.cardCall = undefined
     this.extractCall?.abort()
     this.idle.abort()
     this.idle = new AbortController()
-    const r = (this.replying = this.replying.then(() => this.reply(extra)))
+    const r = (this.replying = this.replying.then(() => {
+      if (spoken) this.react()
+      return this.reply(extra)
+    }))
     await r
     if (this.replying !== r) return // a newer reply in line starts the idle work after it
     // Extraction runs in idle time: after the reply and after all waiting cards.
@@ -270,8 +276,7 @@ export class TurnEngine {
       return this.note(`whisper.cpp is not reachable at ${this.o.whisperUrl} (${(e as Error).message}). Start whisper-server and try again.`)
     }
     if (!text) return
-    this.react()
-    await this.say(text)
+    await this.say(text, true)
   }
 
   // Only a sound: it never becomes a transcript line. The window plays the reply audio after it.
@@ -370,7 +375,7 @@ export class TurnEngine {
     return top.length ? `この学習者がよく間違える文法: ${top.join('、')}。自然な会話の中で、これを使う機会を作ってください。` : ''
   }
 
-  private async request(messages: { role: string; content: string }[], stream: boolean, format?: object, signal?: AbortSignal) {
+  private async request(messages: Message[], stream: boolean, format?: object, signal?: AbortSignal) {
     const r = await fetch(`${this.o.ollamaUrl}/api/chat`, {
       method: 'POST',
       signal: AbortSignal.any([this.closed.signal, ...(signal ? [signal] : [])]),
@@ -380,16 +385,18 @@ export class TurnEngine {
     return r
   }
 
-  private async chat(messages: { role: string; content: string }[], format?: object, signal?: AbortSignal) {
+  private async chat(messages: Message[], format?: object, signal?: AbortSignal) {
     const r = await this.request(messages, false, format, signal)
     return ((await r.json()) as { message: { content: string } }).message.content
   }
 
   // The answer in parts, as the model writes it. Ollama sends one JSON object per line; a network chunk can end anywhere, also inside a character.
-  private async *chatStream(messages: { role: string; content: string }[]) {
+  private async *chatStream(messages: Message[]) {
     const r = await this.request(messages, true)
+    let done = false
     const read = (line: string) => {
-      const part = JSON.parse(line) as { message?: { content: string }; error?: string }
+      const part = JSON.parse(line) as { message?: { content: string }; error?: string; done?: boolean }
+      done ||= !!part.done
       if (part.error) throw new OllamaFailed(part.error) // the HTTP status was already sent as OK
       return part.message?.content ?? ''
     }
@@ -401,6 +408,7 @@ export class TurnEngine {
       for (const line of lines) if (line.trim()) yield read(line)
     }
     if (buf.trim()) yield read(buf)
+    if (!done) throw new OllamaFailed('the reply stopped before its end')
   }
 
   private ollamaError(e: unknown) {
@@ -410,7 +418,7 @@ export class TurnEngine {
   }
 
   // An idle call: a reply stops it, and it runs again after the reply.
-  private async idleChat(messages: { role: string; content: string }[], format?: object) {
+  private async idleChat(messages: Message[], format?: object) {
     for (;;) {
       await this.replying
       const signal = this.idle.signal
@@ -443,27 +451,23 @@ export class TurnEngine {
   }
 
   // The history is read when the reply starts, so a reply that waited in line sees the replies before it.
-  private async reply(extra?: { role: string; content: string }) {
+  private async reply(extra?: Message) {
     this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
     let written = ''
-    let rest = '' // the sentence that is not complete yet
+    const sentences = new SentenceSplitter()
     let failed: unknown
-    let voice: Promise<number | undefined> = Promise.resolve(undefined) // sentences in line; carries the voice id
-    const say = (sentence: string) => {
-      const text = clean(sentence)
-      if (!/[^。？！?!\s]/.test(text)) return
-      voice = voice.then((id) => this.speak(text, id))
-      voice.catch(() => {}) // handled below, after the partner line
+    let voiceQueue: Promise<number | undefined> = Promise.resolve(undefined) // sentences in line; carries the voice id
+    const enqueue = (sentence: string) => {
+      voiceQueue = voiceQueue.then((id) => this.speak(sentence, id))
+      voiceQueue.catch(() => {}) // handled below, after the partner line
     }
     try {
       for await (const part of this.chatStream([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])])) {
         written += part
         // One voice request per sentence, as soon as the sentence is complete.
-        const sentences = (rest + part).split(/(?<=[。？！?!\n])/)
-        rest = /[。？！?!\n]$/.test(sentences.at(-1)!) ? '' : sentences.pop()!
-        sentences.forEach(say)
+        sentences.add(part).forEach(enqueue)
       }
-      say(rest)
+      sentences.end().forEach(enqueue)
     } catch (e) {
       failed = e
     }
@@ -472,7 +476,7 @@ export class TurnEngine {
     if (text || !failed) this.push({ role: 'partner', text })
     if (failed) this.push({ role: 'error', text: this.ollamaError(failed) })
     try {
-      await voice
+      await voiceQueue
     } catch (e) {
       this.push({
         role: 'error',
@@ -497,9 +501,12 @@ export class TurnEngine {
     if (!v) return
     try {
       const id = await this.voiceId(v)
-      for (const text of REACTIONS) this.reactions.push(await this.synthesize(v, id, text))
+      for (const text of REACTIONS) {
+        // One failed reaction is left out; the others still play.
+        await this.synthesize(v, id, text).then((audio) => this.reactions.push(audio), () => {})
+      }
     } catch {
-      // The talk works without the missing reactions. The first line loads the voice instead.
+      // The talk works without reactions. The first line loads the voice instead.
     }
   }
 
@@ -535,9 +542,50 @@ export class TurnEngine {
   }
 }
 
-// Emoji and markdown would be read aloud.
+// Emoji and markdown would be read aloud. Every mark is inside one line, so a text can be cleaned line by line.
 function clean(text: string) {
-  return text.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3*#`]/gu, '').trim()
+  return text
+    .replace(/^[ \t]*(?:(?:>|(?:[-*+]|\d{1,2}[.)])[ \t\u3000])[ \t\u3000]*)+/gm, '') // "> ", "- ", "1. " at line start
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3*#`]/gu, '')
+    .replace(/\[([^[\]\n]*)\]\([^)\n]*\)/g, '$1') // [text](url)
+    .replace(/(?<![A-Za-z0-9_])(__?)([^\s_](?:[^_\n]*[^\s_])?)\1/g, '$2') // _x_ and __x__, but not a_b_c
+    .replace(/~~([^\s~](?:[^~\n]*[^\s~])?)~~/g, '$1')
+    .trim()
+}
+
+// A link, _x_ or ~~x~~ at the end of a cleaned text that the next characters can still close.
+const OPEN_MARK = /\[[^[\]\n]*(?:\](?:\([^)\n]*)?)?$|(?<![A-Za-z0-9_])__?[^\s_][^_\n]*_?$|~~[^\s~][^~\n]*~?$/
+const END_MARKS = '。？！?!'
+const AFTER_END_MARK = new RegExp(`(?<=[${END_MARKS}])`)
+const HAS_WORDS = new RegExp(`[^${END_MARKS}\\s]`)
+
+// Cuts a reply that arrives in parts into clean sentences for the voice.
+// It cleans the whole line each time, not one sentence: a mark can span sentences, and a list marker counts only at the line start.
+class SentenceSplitter {
+  private line = '' // the line that is not complete yet
+  private taken = 0 // sentences of this line that were already returned
+
+  // The sentences that this part completes.
+  add(part: string) {
+    const lines = (this.line + part).split('\n')
+    this.line = lines.pop()!
+    return [...lines.flatMap((line) => this.take(line, true)), ...this.take(this.line, false)]
+  }
+
+  // The rest, also without an end mark.
+  end() {
+    return this.take(this.line, true)
+  }
+
+  private take(line: string, complete: boolean) {
+    let text = clean(line)
+    if (!complete) text = text.replace(OPEN_MARK, '') // wait until the mark closes or the line ends
+    const sentences = text.split(AFTER_END_MARK)
+    if (!complete && !END_MARKS.includes(sentences.at(-1)!.slice(-1) || ' ')) sentences.pop()
+    const fresh = sentences.slice(this.taken)
+    this.taken = complete ? 0 : Math.max(this.taken, sentences.length) // a removed link can make an earlier "[" look open again
+    return fresh.map((s) => s.trim()).filter((s) => HAS_WORDS.test(s))
+  }
 }
 
 // 16-bit PCM WAV, 16 kHz mono: the format whisper.cpp reads without ffmpeg.

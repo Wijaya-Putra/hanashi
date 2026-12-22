@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { Card, Line, TurnEngine } from "./engine";
+import { Card, Line, Message, TurnEngine } from "./engine";
 
 let server: Server | undefined;
 let requests: Body[] = [];
@@ -15,7 +15,7 @@ afterEach(() => {
 
 const OK: Card = { fixed: "", note: "No mistake.", tag: "OK" };
 
-type Body = { model?: string; stream: boolean; keep_alive?: string | number; format?: { properties: object }; messages: { role: string; content: string }[] };
+type Body = { model?: string; stream: boolean; keep_alive?: string | number; format?: { properties: object }; messages: Message[] };
 const streamed = (content: string) => JSON.stringify({ message: { role: "assistant", content }, done: false }) + "\n";
 const DONE = JSON.stringify({ message: { role: "assistant", content: "" }, done: true }) + "\n";
 // Fake Ollama: a canned line per reply call. A card call (it asks for a JSON format) gets card(sentence).
@@ -194,6 +194,13 @@ async function fakeVoice(audio: string | Buffer | ((text: string) => string | Bu
   };
 }
 
+// A WAV with a header that says 1000 bytes per second, so one byte is 1 ms.
+function silentWav(ms: number) {
+  const wav = Buffer.alloc(44 + ms);
+  wav.writeUInt32LE(1000, 28);
+  return wav;
+}
+
 test("each sentence is spoken in order, after the text is shown", async () => {
   const voice = await fakeVoice();
   const events: string[] = [];
@@ -259,6 +266,28 @@ test("a connection that breaks in the middle of a reply keeps the text so far as
   ]);
 });
 
+test("a stream that ends without Ollama's done mark is a failure in the middle of the reply", async () => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([(res) => res.end(streamed("いいですね。どこ"))]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  await e.start();
+  voice.close();
+  expect(voice.spoken).toEqual(["いいですね。"]); // not the cut sentence
+  expect(e.transcript).toEqual([
+    { role: "partner", text: "いいですね。どこ" },
+    { role: "error", text: expect.stringMatching(/Ollama/) },
+  ]);
+});
+
+test("an empty stream without the done mark shows only the error line", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([(res) => res.end()]), model: "x" });
+  await e.start();
+  expect(e.transcript).toEqual([{ role: "error", text: expect.stringMatching(/Ollama/) }]);
+});
+
 test("network chunks that split a JSON line or a Japanese character lose no text", async () => {
   const e = new TurnEngine({
     ollamaUrl: await fakeOllama([
@@ -291,10 +320,39 @@ test("emoji and markdown never reach the voice, and a part with only marks is no
   expect(e.transcript[0].text).toBe("本当？！\n すごいですね！");
 });
 
+// The fake model sends 1 to 3 characters at a time, so every mark also arrives cut in parts.
+test.each([
+  ["list markers", "- りんごです。\n* みかんです。\n+ ももです。\n1. なしです。\n  2) かきです。", "りんごです。\nみかんです。\nももです。\nなしです。\nかきです。", ["りんごです。", "みかんです。", "ももです。", "なしです。", "かきです。"]],
+  ["quote marks", "> そうです。\n>はい。", "そうです。\nはい。", ["そうです。", "はい。"]],
+  ["a list inside a quote", "> - はい。", "はい。", ["はい。"]],
+  ["a link with end marks inside", "見て。[これ！どう？](https://a.jp/?q=1!b_c_d)です。", "見て。これ！どう？です。", ["見て。", "これ！", "どう？", "です。"]],
+  ["emphasis over two sentences", "ね。_すごい！本当？_はい。__とても__いい。", "ね。すごい！本当？はい。とてもいい。", ["ね。", "すごい！", "本当？", "はい。", "とてもいい。"]],
+  ["strikethrough over two sentences", "~~いや。だめ。~~いいよ。", "いや。だめ。いいよ。", ["いや。", "だめ。", "いいよ。"]],
+])("markdown never reaches the voice or the transcript: %s", async (_name, reply, text, spoken) => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([reply]), model: "x", voice: { url: voice.url, name: "まお" } });
+  await e.start();
+  voice.close();
+  expect(e.transcript).toEqual([{ role: "partner", text }]);
+  expect(voice.spoken).toEqual(spoken);
+});
+
+test.each([
+  ["numbers", "3.5キロです。-5度？1-2回。5 > 3です。", ["3.5キロです。", "-5度？", "1-2回。", "5 > 3です。"]],
+  ["a number or a dash after a sentence on the same line", "何番？1. です。- はい。", ["何番？", "1. です。", "- はい。"]],
+  ["brackets, waves and single marks", "[笑]そう。ええ〜〜。10~20分。(T_T)だめ。a_b_cです。", ["[笑]そう。", "ええ〜〜。", "10~20分。", "(T_T)だめ。", "a_b_cです。"]],
+  ["marks that never close", "ね。_はい。[そう。", ["ね。", "_はい。", "[そう。"]],
+])("normal text stays as it is: %s", async (_name, reply, spoken) => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama([reply]), model: "x", voice: { url: voice.url, name: "まお" } });
+  await e.start();
+  voice.close();
+  expect(e.transcript).toEqual([{ role: "partner", text: reply }]);
+  expect(voice.spoken).toEqual(spoken);
+});
+
 test("the silence timer counts from the end of the partner voice, also when the second sentence comes late", async () => {
-  const wav = Buffer.alloc(44 + 200);
-  wav.writeUInt32LE(1000, 28); // 200 ms of audio
-  const voice = await fakeVoice(wav);
+  const voice = await fakeVoice(silentWav(200));
   let last = 0;
   const e = new TurnEngine({
     ollamaUrl: await fakeOllama([
@@ -835,9 +893,7 @@ test("reactions stay out of the transcript, the session file and the messages to
 });
 
 test("the silence timer includes the length of the reaction", async () => {
-  const wav = Buffer.alloc(44 + 300);
-  wav.writeUInt32LE(1000, 28); // 300 ms of audio
-  const voice = await fakeVoice((text) => (text === "そう。" ? "no length" : wav));
+  const voice = await fakeVoice((text) => (text === "そう。" ? "no length" : silentWav(300)));
   const whisper = await fakeWhisper("元気です。");
   let reaction = 0;
   const e = new TurnEngine({
@@ -989,4 +1045,25 @@ test("a reaction that cannot be prepared is left out, and the talk goes on witho
   close();
   expect(heard).toEqual(["うん", "そう。", "いいね。", "はい。"]);
   expect(e.transcript.map((l) => l.role)).toEqual(["user", "partner", "user", "partner", "user", "partner"]);
+});
+
+test("one reaction that fails does not stop the others from being prepared", async () => {
+  const { heard, close, hear } = await reactingTalk(["そう。", "いいね。"], { broken: ["うん"] });
+  await hear();
+  await hear();
+  close();
+  expect([heard[0], heard[2]].sort()).toEqual(["うんうん", "へえ"]);
+});
+
+test("a line spoken during the easier question gets its reaction after that question, right before its own reply", async () => {
+  let model: ServerResponse | undefined;
+  const { e, heard, close, hear } = await reactingTalk(["こんにちは！", (res) => (model = res).write(streamed("スポーツは好き？")), "いいね。"], { silenceMs: 50 });
+  await e.start();
+  await vi.waitFor(() => expect(heard).toEqual(["こんにちは！", "スポーツは好き？"]));
+  const turn = hear();
+  await vi.waitFor(() => expect(e.transcript.at(-1)).toMatchObject({ role: "user" })); // recognized
+  model!.end(streamed("サッカーは？") + DONE);
+  await turn;
+  close();
+  expect(heard).toEqual(["こんにちは！", "スポーツは好き？", "サッカーは？", expect.stringMatching(/^(うん|うんうん|へえ)$/), "いいね。"]);
 });
