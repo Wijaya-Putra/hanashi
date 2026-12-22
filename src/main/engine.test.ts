@@ -1,4 +1,4 @@
-import { createServer, Server } from "node:http";
+import { createServer, Server, ServerResponse } from "node:http";
 import { AddressInfo } from "node:net";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,12 +15,15 @@ afterEach(() => {
 
 const OK: Card = { fixed: "", note: "No mistake.", tag: "OK" };
 
-type Body = { model?: string; keep_alive?: string | number; format?: { properties: object }; messages: { role: string; content: string }[] };
+type Body = { model?: string; stream: boolean; keep_alive?: string | number; format?: { properties: object }; messages: { role: string; content: string }[] };
+const streamed = (content: string) => JSON.stringify({ message: { role: "assistant", content }, done: false }) + "\n";
+const DONE = JSON.stringify({ message: { role: "assistant", content: "" }, done: true }) + "\n";
 // Fake Ollama: a canned line per reply call. A card call (it asks for a JSON format) gets card(sentence).
+// A streamed call gets the line in small parts, one JSON object per line. A reply that is a function writes the stream itself.
 // The answer comes after ms: a number delays the card calls only, a function gives the delay of each call.
 // Like Ollama with one parallel request, it serves one request at a time; a request the client drops frees the slot.
 async function fakeOllama(
-  replies: string[],
+  replies: (string | ((res: ServerResponse) => void))[],
   card: (sentence: string, body: { format: { properties: object } }) => object = (s) => ({ ...OK, fixed: s }),
   ms: number | ((body: Body) => number) = 0,
 ) {
@@ -32,7 +35,12 @@ async function fakeOllama(
       const body = JSON.parse(Buffer.concat(chunks).toString());
       requests.push(body);
       res.setHeader("content-type", "application/json");
-      const answer = (content: string) => res.end(JSON.stringify({ message: { role: "assistant", content } }));
+      const answer = (reply: (typeof replies)[number]) => {
+        if (typeof reply === "function") return reply(res);
+        if (!body.stream) return res.end(JSON.stringify({ message: { role: "assistant", content: reply } }));
+        for (const part of reply.match(/.{1,3}/gsu) ?? []) res.write(streamed(part));
+        res.end(DONE);
+      };
       slot = slot.then(
         () =>
           new Promise<void>((done) => {
@@ -152,8 +160,9 @@ test("a model service that answers with an error shows Ollama's own reason, not 
 });
 
 // Fake AivisSpeech: VOICEVOX-style /speakers, /audio_query, /synthesis.
-async function fakeVoice() {
+async function fakeVoice(audio: string | Buffer = "WAVDATA") {
   const calls: string[] = [];
+  const spoken: string[] = [];
   const v = createServer((req, res) => {
     const u = new URL(req.url!, "http://x");
     calls.push(`${u.pathname}?speaker=${u.searchParams.get("speaker")}`);
@@ -165,14 +174,17 @@ async function fakeVoice() {
             { name: "コハク", styles: [{ name: "ノーマル", id: 9 }] },
           ]),
         );
-      else if (u.pathname === "/audio_query") res.end('{"q":1}');
-      else res.end("WAVDATA");
+      else if (u.pathname === "/audio_query") {
+        spoken.push(u.searchParams.get("text")!);
+        res.end('{"q":1}');
+      } else res.end(audio);
     });
   });
   await new Promise<void>((r) => v.listen(0, "127.0.0.1", r));
   return {
     url: `http://127.0.0.1:${(v.address() as AddressInfo).port}`,
     calls,
+    spoken,
     close: () => v.close(),
   };
 }
@@ -193,6 +205,111 @@ test("each sentence is spoken in order, after the text is shown", async () => {
   expect(voice.calls.filter((c) => c === "/synthesis?speaker=9")).toHaveLength(
     2,
   );
+});
+
+test("the first sentence is spoken while the model still writes the rest, and the transcript gets one line at the end", async () => {
+  const voice = await fakeVoice();
+  let model!: ServerResponse;
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([(res) => (model = res).write(streamed("いいですね。どこ"))]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  const reply = e.start();
+  await vi.waitFor(() => expect(voice.spoken).toEqual(["いいですね。"]));
+  expect(e.transcript).toEqual([]);
+  model.write(streamed("ですか？楽しい"));
+  model.end(streamed("ね") + DONE);
+  await reply;
+  voice.close();
+  expect(voice.spoken).toEqual(["いいですね。", "どこですか？", "楽しいね"]);
+  expect(e.transcript).toEqual([{ role: "partner", text: "いいですね。どこですか？楽しいね" }]);
+});
+
+test("a model error inside the stream keeps the text so far as a partner line, then shows Ollama's reason", async () => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([(res) => res.end(streamed("いいですね。どこ") + JSON.stringify({ error: "out of memory" }))]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  await e.start();
+  voice.close();
+  expect(voice.spoken).toEqual(["いいですね。"]); // not the cut sentence
+  expect(e.transcript).toEqual([
+    { role: "partner", text: "いいですね。どこ" },
+    { role: "error", text: expect.stringMatching(/out of memory/) },
+  ]);
+});
+
+test("a connection that breaks in the middle of a reply keeps the text so far as a partner line", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([(res) => res.write(streamed("いいですね。どこ"), () => setTimeout(() => res.destroy(), 50))]),
+    model: "x",
+  });
+  await e.start();
+  expect(e.transcript).toEqual([
+    { role: "partner", text: "いいですね。どこ" },
+    { role: "error", text: expect.stringMatching(/Ollama/) },
+  ]);
+});
+
+test("network chunks that split a JSON line or a Japanese character lose no text", async () => {
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([
+      async (res) => {
+        const bytes = Buffer.from(streamed("東京はどう？") + DONE);
+        const cut = bytes.indexOf(Buffer.from("京")) + 1; // inside the character
+        for (const piece of [bytes.subarray(0, cut), bytes.subarray(cut, -20), bytes.subarray(-20)]) {
+          res.write(piece);
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        res.end();
+      },
+    ]),
+    model: "x",
+  });
+  await e.start();
+  expect(e.transcript).toEqual([{ role: "partner", text: "東京はどう？" }]);
+});
+
+test("emoji and markdown never reach the voice, and a part with only marks is not spoken", async () => {
+  const voice = await fakeVoice();
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["**本当？！**\n# すごい👍🏽ですね！🇯🇵👩‍💻"]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+  });
+  await e.start();
+  voice.close();
+  expect(voice.spoken).toEqual(["本当？", "すごいですね！"]);
+  expect(e.transcript[0].text).toBe("本当？！\n すごいですね！");
+});
+
+test("the silence timer counts from the end of the partner voice, also when the second sentence comes late", async () => {
+  const wav = Buffer.alloc(44 + 200);
+  wav.writeUInt32LE(1000, 28); // 200 ms of audio
+  const voice = await fakeVoice(wav);
+  let last = 0;
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([
+      (res) => {
+        res.write(streamed("いいですね。"));
+        setTimeout(() => res.end(streamed("どこですか？") + DONE), 400); // the first sentence has stopped playing
+      },
+      "never",
+    ]),
+    model: "x",
+    voice: { url: voice.url, name: "まお" },
+    silenceMs: 100,
+    onAudio: () => (last = Date.now()),
+  });
+  await e.start();
+  const heard = last;
+  await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 2000, interval: 5 });
+  expect(Date.now() - heard).toBeGreaterThanOrEqual(290); // 200 ms of voice + 100 ms of silence
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(2));
+  voice.close();
 });
 
 test("a down voice service shows a clear error and keeps the text reply", async () => {
@@ -746,6 +863,20 @@ test("close work over the time limit stops, and the model still unloads and stay
   await e.say("まだ？"); // too late: no model call may load the model again
   expect(requests.at(-1)).toMatchObject({ messages: [], keep_alive: 0 });
   expect(e.transcript.filter((l) => l.role === "error")).toEqual([]);
+});
+
+test("app close over the time limit stops a reply that the model still writes", async () => {
+  let dropped = false;
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama([(res) => (res.on("close", () => (dropped = true)), res.write(streamed("いいですね。どこ")))]),
+    model: "x",
+  });
+  const reply = e.start();
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  await e.close(100);
+  await reply;
+  expect(dropped).toBe(true);
+  expect(requests.at(-1)).toMatchObject({ messages: [], keep_alive: 0 });
 });
 
 test("a down model service does not stop the app close", async () => {
