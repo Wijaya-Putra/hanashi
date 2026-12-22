@@ -71,6 +71,7 @@ app.whenReady().then(() => {
     onStopAudio: () => send('stopAudio'),
     onSession: (state) => send('session', state),
     onFacts: (facts, added) => send('facts', facts, added),
+    onPartnerFacts: (partnerFacts) => send('partnerFacts', partnerFacts),
     sessionDir: join(app.getPath('userData'), 'sessions'),
     profileFile: join(app.getPath('userData'), 'profile.json'),
     mistakeBank: join(app.getPath('userData'), 'mistakes.json'),
@@ -102,6 +103,9 @@ app.whenReady().then(() => {
   ipcMain.handle('facts', () => engine.facts)
   ipcMain.handle('editFact', (_e, id: string, to: string) => engine.editFact(id, to))
   ipcMain.handle('deleteFact', (_e, id: string) => engine.deleteFact(id))
+  ipcMain.handle('partnerFacts', () => engine.partnerFacts)
+  ipcMain.handle('editPartnerFact', (_e, id: string, to: string) => engine.editPartnerFact(id, to))
+  ipcMain.handle('deletePartnerFact', (_e, id: string) => engine.deletePartnerFact(id))
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 })
