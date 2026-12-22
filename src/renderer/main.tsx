@@ -8,6 +8,7 @@ import { CONFIRM_SESSIONS, type Fact, type PartnerFact } from '../main/fact'
 import type { Mood } from '../main/mood'
 import { createMicGate } from './micGate'
 import { createMicSwitch } from './micSwitch'
+import { voiceSound } from './mouth'
 import { PartnerPanel, type PartnerState } from './PartnerPanel'
 import { leaveMemory, newFacts } from './newFacts'
 import { keyLabel } from './keyLabel'
@@ -84,6 +85,7 @@ function enqueue(wav: Uint8Array, onPlay?: () => void) {
         const a = new Audio(URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' })))
         stopSound = () => (a.pause(), done())
         a.onended = a.onerror = () => done()
+        voiceSound(wav, a)
         onPlay?.()
         a.play().catch(() => done())
       }).then(ended),
