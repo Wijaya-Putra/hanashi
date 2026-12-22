@@ -27,7 +27,7 @@ test.each(['"1400"', 'null', 'true', '[1400]', '-1', '0', '399', '5001', '1e999'
 })
 
 test('a bad end-of-turn time keeps the other settings', () => {
-  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800, checkInMs: 20000, personality: DEFAULTS.personality })
+  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800, checkInMs: 20000, personality: DEFAULTS.personality, avatar: 'placeholder', avatarImages: {} })
 })
 
 test('reads the personality', () => {
@@ -56,4 +56,18 @@ test.each([5000, 45000, 300000])('reads a check-in time of %d ms', (ms) => {
 
 test.each(['"45000"', 'null', '-1', '0', '4999', '300001', '1e999'])('falls back to 20 seconds for a check-in time of %s', (value) => {
   expect(parseSettings(`{"checkInMs":${value}}`).checkInMs).toBe(20000)
+})
+
+test('reads the avatar choice and the image of each state and mood', () => {
+  const saved = { avatar: 'images', avatarImages: { listening: 'listening-1.png', waking: 'waking-2.webp', happy: 'happy-3.gif' } }
+  expect(parseSettings(JSON.stringify(saved))).toMatchObject(saved)
+})
+
+test.each(['{}', '{"avatar":""}', '{"avatar":"photo"}', '{"avatar":["images"]}', '{'])('shows the placeholder avatar for %j', (text) => {
+  expect(parseSettings(text).avatar).toBe('placeholder')
+})
+
+test.each(['null', '"a.png"', '["a.png"]', '{"angry":"a.png"}', '{"listening":3}', '{"listening":"../a.png"}', '{"listening":"C:\\\\a.png"}', '{"listening":"a.svg"}'])('has no avatar image for %s', (images) => {
+  expect(parseSettings(`{"voice":"まお","avatarImages":${images}}`)).toMatchObject({ voice: 'まお', avatarImages: {} })
+  expect(parseSettings(`{"avatarImages":${images}}`).avatarImages).toEqual({})
 })

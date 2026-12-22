@@ -20,6 +20,8 @@
 
 **Mood**: The feeling of one partner reply: normal, happy, calm, sad, teasing or sleepy. The partner picks it. The voice speaks the reply in the style nearest to that mood.
 
+**Avatar**: The picture of the partner on the Talk screen. It follows the state of the partner, and the mood while the partner speaks.
+
 **Partner fact**: One short line about the partner that the partner said itself in talk. Partner facts grow the personality over time. The personality wins when the two conflict. A partner fact is never a fact.
 
 **Session**: One talk, from the moment the learner presses Start to the moment the learner presses End or closes the app. The partner greets at the start of each session. Changes to the settings apply from the next session.

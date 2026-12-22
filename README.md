@@ -16,7 +16,8 @@ The full spec is issue #1. Personal, non-commercial use only.
 - Each reply has a mood (normal, happy, calm, sad, teasing or sleepy). The voice uses its style nearest to the mood, or its first style when it has no such style.
 - A draft correction card under each of your lines: the fixed sentence, one English note, and a grammar tag. Polite and casual forms are both correct.
 - After 20 seconds of silence, the partner checks in once: it asks if you are still there and offers help or a new topic. After 20 more seconds it opens one new topic from its memory of you. Then it waits for you.
-- A partner panel on the Talk screen: a placeholder avatar, the partner name, and the state (Listening, Thinking, Speaking, Mic muted or Getting ready).
+- A partner panel on the Talk screen: the avatar, the partner name, and the state (Listening, Thinking, Speaking, Mic muted or Getting ready).
+- Your own avatar images: one for each state, and optional ones for the mood while the partner speaks. A missing state uses the Listening image, and a missing mood uses the Speaking image. Drop or choose PNG, WebP or GIF files (at most 20 MB each) on the Settings screen. The app copies them, so you can move or delete the originals.
 - A microphone button mutes and unmutes the microphone. What you were saying when you mute is not sent. While you are muted, the partner does not check in, and you can still type. After you unmute, the whole silence time counts again. Mute stays on in the next session.
 - A furigana switch, and a translate button on each partner line.
 - Memory: about 30 facts about you, each with your source quote. A notice shows each new fact with Undo and Edit. The Memory screen lets you read, edit, and delete every fact.
@@ -58,7 +59,7 @@ If Ollama gives an error, close Chrome and other programs that use the graphics 
 
 ## Settings
 
-The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. You can change `personality` and `voice` on the **Settings** screen, which saves each change to this file at once. They apply from the next session. For the other fields, edit the file and restart the app. The screen keeps every field that it does not show. If the file is not valid JSON, the app uses the defaults, and the next save keeps the old text in `settings.json.broken`.
+The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. You can change `personality`, the avatar and `voice` on the **Settings** screen, which saves each change to this file at once. They apply from the next session. For the other fields, edit the file and restart the app. The screen keeps every field that it does not show. If the file is not valid JSON, the app uses the defaults, and the next save keeps the old text in `settings.json.broken`.
 
 ```json
 { "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800, "checkInMs": 20000, "personality": "Name: ハル\nLikes: good food, video games" }
@@ -69,6 +70,8 @@ The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hana
 - `endOfTurnMs`: how long the app waits after you stop speaking before it ends your turn, in milliseconds. The default is `800` (0.8 seconds). Raise it, for example to `1400`, if the app cuts you off while you think of a word. A higher value makes every reply start later. It must be a number from `400` to `5000`; any other value gives the default. Push-to-talk ignores it. If your `settings.json` does not have this field, add it.
 - `checkInMs`: how long the partner waits in silence before it checks in, in milliseconds, counted from the end of its voice. The same time passes again before it opens a new topic. The default is `20000` (20 seconds). It must be a number from `5000` to `300000`; any other value gives the default.
 - `personality`: who the partner is (name, age, likes, daily life), at most 500 characters. The app cuts a longer text. It is the same for every voice. Write `\n` for a new line. Put the name in a line such as `Name: ハル` or `名前：ハル`: the Talk screen shows it on the partner lines. Without a name, the screen shows "Partner". Empty or missing gives the built-in partner, ハル. A change applies at the next session start.
+- `avatar`: `"placeholder"` or `"images"`.
+- `avatarImages`: the file name of each image in `avatar/images`, by state (`listening`, `thinking`, `speaking`, `muted`, `waking`) and by mood (`happy`, `calm`, `sad`, `teasing`, `sleepy`). Use the Settings screen to change it. A change applies at the next session start.
 
 ## Your data
 
@@ -77,6 +80,7 @@ All files are in `%APPDATA%\hanashi`:
 - `sessions/`: one JSON file per session (transcript, summary with your mood and plans, and the end time).
 - `profile.json`: the facts the partner remembers about you, and the partner facts.
 - `mistakes.json`: the count of each error tag.
+- `avatar/images/`: copies of your avatar images. The app deletes a copy after you replace or remove it.
 
 Delete a file to reset that part.
 
@@ -89,6 +93,7 @@ npm run build
 ```
 
 - `src/main/`: the Electron main process. `engine.ts` is the turn engine: one seam that tests drive with fake Ollama, whisper.cpp, and AivisSpeech servers.
+- `src/main/avatarFiles.ts`: the avatar folder. The window reads it only through the read-only `avatar://` protocol.
 - `src/renderer/`: the React window (transcript, cards, Memory screen). `settings/` has the Settings screen, with one file for each section.
 - `src/renderer/components/ui/`: [shadcn/ui](https://ui.shadcn.com) components. Use one of these for each control. Add a new one with `npx shadcn@latest add <name>`. Then check that it imports `cn` from `@/lib/utils`: the tool can install an npm package called `cn` by mistake. The design colors are in `src/renderer/style.css` under the shadcn/ui names (`primary`, `muted-foreground`, `border`).
 - `bench/`: the milestone 1 go/no-go benchmark and the reply time measurement. See [bench/README.md](bench/README.md).

@@ -25,7 +25,7 @@ type Opts = {
   voice?: Voice | (() => Voice) // a function is read at each session start, so a change never applies during a session
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
-  onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order; a reaction is a WAV of its own, right before the reply
+  onAudio?: (wav: Uint8Array, mood?: Mood) => void // one WAV per sentence, in order, with the mood of its reply; a reaction is a WAV of its own, right before the reply, without a mood
   onStopAudio?: () => void // End during a reply: stop the sound now and drop the audio that waits
   onSession?: (state: SessionState) => void
   now?: () => Date // the current time (default: the real clock)
@@ -796,15 +796,15 @@ export class TurnEngine {
     id ??= await this.voiceId(v, mood, signal)
     const audio = await this.synthesize(v, id, sentence, signal)
     signal.throwIfAborted() // End came in between: this sentence must not play
-    this.play(audio)
+    this.play(audio, mood)
     return id
   }
 
   // The window plays each WAV after the one before it, so the end moves by the WAV length.
-  private play(audio: Uint8Array) {
+  private play(audio: Uint8Array, mood?: Mood) {
     const ms = audio.length > 44 ? ((audio.length - 44) / Buffer.from(audio).readUInt32LE(28)) * 1000 : 0
     this.voiceEnd = Math.max(this.voiceEnd, Date.now()) + ms
-    this.o.onAudio?.(audio)
+    this.o.onAudio?.(audio, mood)
   }
 }
 

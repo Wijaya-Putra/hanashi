@@ -1,5 +1,7 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, protocol } from 'electron'
 import { join } from 'node:path'
+import type { Avatar, AvatarImages, AvatarSlot } from './avatar'
+import { addImage, deleteImages, serveAvatar } from './avatarFiles'
 import { TurnEngine } from './engine'
 import type { Settings } from './settings'
 import { loadSettings, saveSettings } from './settingsFile'
@@ -8,7 +10,10 @@ import type { ChildProcess } from 'node:child_process'
 
 app.disableHardwareAcceleration() // saves VRAM for the models
 
-// Setting file: <userData>/settings.json, read at launch; "personality" and "voice" are read again at each session start. "voice" is an AivisSpeech speaker name.
+// The window reads the avatar files through this scheme. Electron allows this call only once, before the app is ready: add other schemes to this list.
+protocol.registerSchemesAsPrivileged([{ scheme: 'avatar', privileges: { standard: true, secure: true } }])
+
+// Setting file: <userData>/settings.json, read at launch; "personality", "voice" and the avatar are read again at each session start. "voice" is an AivisSpeech speaker name.
 // "pushToTalk" is an optional key code (for example "F2"); empty means voice detection alone ends a turn.
 const settingsFile = () => join(app.getPath('userData'), 'settings.json')
 
@@ -29,6 +34,9 @@ const SERVICES: Service[] = [
     cwd: whisperDir,
   },
 ]
+const avatarDir = () => join(app.getPath('userData'), 'avatar')
+const oldImages: string[] = [] // replaced or removed, but the partner panel can still show them until the next session
+const deleteOldImages = () => deleteImages(avatarDir(), oldImages.splice(0), Object.values(loadSettings(settingsFile()).avatarImages))
 const started: ChildProcess[] = []
 let closeEngine: (() => Promise<void>) | undefined
 let closed = false
@@ -41,6 +49,7 @@ app.on('before-quit', (e) => {
     void closeEngine().finally(() => app.quit())
     return
   }
+  deleteOldImages()
   started.splice(0).forEach((c) => void stopService(c)) // stops only what this app started
 })
 
@@ -51,7 +60,13 @@ app.whenReady().then(() => {
     minWidth: 900,
     webPreferences: { preload: join(__dirname, '../preload/index.js') },
   })
+  protocol.handle('avatar', (request) => serveAvatar(avatarDir(), request))
   const settings = loadSettings(settingsFile())
+  const readAvatar = (): Avatar => {
+    const { avatar, avatarImages } = loadSettings(settingsFile())
+    return { avatar, avatarImages }
+  }
+  let avatar = readAvatar() // what the partner panel shows; a change applies at the next session start
   // The close work runs after the window is gone.
   const send = (channel: string, ...args: unknown[]) => void (win.isDestroyed() || win.webContents.send(channel, ...args))
   const engine = new TurnEngine({
@@ -63,9 +78,15 @@ app.whenReady().then(() => {
     personality: () => loadSettings(settingsFile()).personality,
     onPartnerName: (name) => send('partnerName', name),
     onChange: (t) => send('transcript', t),
-    onAudio: (wav) => send('audio', wav),
+    onAudio: (wav, mood) => send('audio', wav, mood),
     onStopAudio: () => send('stopAudio'),
-    onSession: (state) => send('session', state),
+    onSession: (state) => {
+      if (state === 'on') {
+        send('avatar', (avatar = readAvatar()))
+        deleteOldImages()
+      }
+      send('session', state)
+    },
     onFacts: (facts, added) => send('facts', facts, added),
     onPartnerFacts: (partnerFacts) => send('partnerFacts', partnerFacts),
     sessionDir: join(app.getPath('userData'), 'sessions'),
@@ -98,6 +119,17 @@ app.whenReady().then(() => {
   ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
   ipcMain.handle('settings', () => loadSettings(settingsFile()))
   ipcMain.handle('saveSettings', (_e, changes: Partial<Settings>) => saveSettings(settingsFile(), changes))
+  ipcMain.handle('avatar', () => avatar)
+  // Copies the image, or removes it when there are no bytes. Returns all images of the settings.
+  ipcMain.handle('setAvatarImage', (_e, slot: AvatarSlot, bytes?: Uint8Array) => {
+    const avatarImages: AvatarImages = { ...loadSettings(settingsFile()).avatarImages }
+    const old = avatarImages[slot]
+    delete avatarImages[slot]
+    if (bytes) avatarImages[slot] = addImage(avatarDir(), slot, bytes)
+    saveSettings(settingsFile(), { avatarImages })
+    if (old) oldImages.push(old)
+    return avatarImages
+  })
   ipcMain.handle('voices', () => engine.voices())
   ipcMain.handle('previewVoice', (_e, name: string) => engine.previewVoice(name))
   ipcMain.handle('partnerName', () => engine.partnerName)
