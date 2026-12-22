@@ -27,5 +27,33 @@ test.each(['"1400"', 'null', 'true', '[1400]', '-1', '0', '399', '5001', '1e999'
 })
 
 test('a bad end-of-turn time keeps the other settings', () => {
-  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800 })
+  expect(parseSettings('{"voice":"まお","pushToTalk":"F2","endOfTurnMs":"long"}')).toEqual({ voice: 'まお', pushToTalk: 'F2', endOfTurnMs: 800, checkInMs: 20000, personality: DEFAULTS.personality })
+})
+
+test('reads the personality', () => {
+  expect(parseSettings('{"personality":"Name: ユキ\\nLikes: cats"}').personality).toBe('Name: ユキ\nLikes: cats')
+})
+
+test('cuts the personality at 500 characters', () => {
+  expect(parseSettings(JSON.stringify({ personality: 'あ'.repeat(500) + 'い' })).personality).toBe('あ'.repeat(500))
+})
+
+test.each(['{}', '{"personality":""}', '{"personality":" \\n "}', '{"personality":3}', '{'])('uses the default personality for %j', (text) => {
+  const { personality } = parseSettings(text)
+  expect(personality).toMatch(/Japan/)
+  expect(personality).toMatch(/food/)
+  expect(personality).toMatch(/games/)
+  expect(personality.length).toBeLessThanOrEqual(500)
+})
+
+test('the check-in comes after 20 seconds when the file has no check-in time', () => {
+  expect(parseSettings('{}').checkInMs).toBe(20000)
+})
+
+test.each([5000, 45000, 300000])('reads a check-in time of %d ms', (ms) => {
+  expect(parseSettings(`{"checkInMs":${ms}}`).checkInMs).toBe(ms)
+})
+
+test.each(['"45000"', 'null', '-1', '0', '4999', '300001', '1e999'])('falls back to 20 seconds for a check-in time of %s', (value) => {
+  expect(parseSettings(`{"checkInMs":${value}}`).checkInMs).toBe(20000)
 })

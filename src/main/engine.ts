@@ -2,11 +2,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { CONFIRM_SESSIONS, Fact } from './fact'
+import { Mood, MOOD_PROMPT, MoodReader, removeLaterMarks, styleId } from './mood'
 import { loadProfile, saveProfile } from './profile'
 
 export type Card = { fixed: string; note: string; tag: string }
 export type Ruby = { text: string; reading: string }[]
-export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card; translation?: string; ruby?: Ruby }
+export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card; translation?: string; ruby?: Ruby; mood?: Mood } // a partner line without a mood is normal
 export type Message = { role: string; content: string } // one message to the model
 
 class VoiceNotFound extends Error {}
@@ -23,10 +24,12 @@ type Opts = {
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order; a reaction is a WAV of its own, right before the reply
-  silenceMs?: number // silence after the partner stops talking that brings an easier question (default 8000)
+  silenceMs?: number // silence after the partner stops talking that brings a check-in, and then a new topic (default 20000)
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
   profileFile?: string // remembered facts about the user; no file means no memory
   mistakeBank?: string // JSON file of grammar tag -> count, filled from the cards
+  personality?: () => string // who the partner is; read at each session start, so a change never applies during a session
+  onPartnerName?: (name: string) => void // a session starts: the partner name for the window
   onFacts?: (facts: Fact[], added: Fact[]) => void // profile changed: all facts, plus the new ones for the notice
 }
 
@@ -40,7 +43,10 @@ const SYSTEM = [
   '会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。',
 ].join('')
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
-const EASIER = '（相手は答えられませんでした。前の質問より、もっとやさしくて短い質問を一つだけしてください。）'
+const CHECK_IN =
+  '（相手はしばらく何も言っていません。友だちのように、まだいるか一言で確かめて、手伝うか、別の話にするか聞いてください。例:「まだいる？難しかった？別の話にする？」前の質問は、くり返さない、言い換えない。）'
+const NEW_TOPIC =
+  '（相手はまだ何も言っていません。前の話は終わりにして、新しい話題を一つだけ、短く始めてください。相手について覚えていることや、前に話したことから選んでください。何もなければ、身近でやさしい話題にしてください。）'
 const REACTIONS = ['うん', 'うんうん', 'へえ'] // neutral, so they also fit sad news
 const CORRECT =
   'You check one spoken Japanese sentence from an N5-N4 learner. Return JSON. "fixed": the corrected sentence, or the same sentence when it has no mistake. "note": one short English sentence about the fix. "tag": a short grammar tag in English (for example "particle は/が", "past tense"), or "OK" when there is no mistake. Casual forms (plain verbs, dropped particles, ね/よ, じゃない, ちゃう) are correct: never change them to polite forms. A missing 。 is not a mistake.'
@@ -100,11 +106,13 @@ export class TurnEngine {
   private extracted = 0 // user lines before this transcript index are extracted
   private extractDue = false
   private extractCall?: AbortController
+  private personality = ''
   private pastSummaries: string[] = [] // the last 3 earlier sessions, oldest first
   private replying: Promise<void> = Promise.resolve() // the last reply in line: one reply at a time
   private idle = new AbortController() // a reply aborts it: summary, translation and furigana calls stop and run again after the reply
   private closed = new AbortController() // the close work is over: no more model calls or transcript lines
   constructor(private o: Opts) {
+    this.personality = o.personality?.() ?? '' // the window shows the name before the first session
     if (o.profileFile) {
       try {
         this.facts = loadProfile(o.profileFile)
@@ -143,7 +151,14 @@ export class TurnEngine {
   }
 
   start() {
+    this.personality = this.o.personality?.() ?? ''
+    this.o.onPartnerName?.(this.partnerName)
     return this.priority({ role: 'user', content: GREET })
+  }
+
+  // From "Name: ハル", "名前：ハル" or "name is Haru" in the personality. No such text: "Partner".
+  get partnerName() {
+    return /(?:\bname[ \t]*(?:[:：]|is\b)|名前[ \t]*[:：は])[ \t\u3000]*([^\n,.;(、。（]+?)[ \t\u3000]*(?:です|だよ|[\n,.;(、。（]|$)/i.exec(this.personality)?.[1] ?? 'Partner'
   }
 
   // A spoken line brings a reaction before its reply; a typed line does not.
@@ -161,7 +176,7 @@ export class TurnEngine {
   }
 
   // A reply goes first. Ollama runs one request at a time, so running idle calls stop and run again after the reply.
-  // Replies wait in line, so a line said during the silence question gets its reply after that question.
+  // Replies wait in line, so a line said during the check-in gets its reply after the check-in.
   // The reaction waits in the same line, so it always comes right before its own reply. With no reply in line it plays at once.
   private async priority(extra?: Message, spoken = false) {
     this.cardCall?.abort()
@@ -253,7 +268,7 @@ export class TurnEngine {
     const upTo = this.transcript.length
     try {
       const prev = this.summary ? [{ role: 'user', content: this.summary }] : []
-      const summary = (await this.idleChat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history()])).trim()
+      const summary = (await this.idleChat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history(false)])).trim()
       if (upTo <= this.summarized) return // a summary of more lines came first
       this.summary = summary
       this.summarized = upTo
@@ -297,7 +312,7 @@ export class TurnEngine {
     return next.text
   }
 
-  // The user started to speak: no easier question now.
+  // The user started to speak: no check-in or new topic now.
   cancelSilence() {
     clearTimeout(this.silence)
   }
@@ -440,12 +455,13 @@ export class TurnEngine {
   }
 
   // The rolling summary stands in for the lines it covers, so long talks fit the context.
-  private history() {
+  // The partner lines carry their mood marks again: the model copies the form of its earlier replies.
+  private history(moods = true) {
     const summary = this.summary ? [{ role: 'system', content: `Conversation so far: ${this.summary}` }] : []
     return summary.concat(this.transcript
       .slice(this.summarized)
       .filter((l) => l.role !== 'error')
-      .map((l) => ({ role: l.role === 'user' ? 'user' : 'assistant', content: l.text })))
+      .map((l) => ({ role: l.role === 'user' ? 'user' : 'assistant', content: moods && l.mood ? `[${l.mood}] ${l.text}` : l.text })))
   }
 
   // The partner prompt with what the partner remembers about the user.
@@ -453,7 +469,8 @@ export class TurnEngine {
     const facts = this.facts.map((f) => `- ${f.text}${f.sessions < CONFIRM_SESSIONS ? ' (unconfirmed: ask the user「〜だよね？」before you rely on it)' : ''}`)
     const past = this.pastSummaries.map((s) => `- ${s}`)
     return [
-      SYSTEM + this.focus(),
+      SYSTEM + MOOD_PROMPT + this.focus(),
+      ...(this.personality ? ['Who you are. Never contradict this:', this.personality] : []),
       ...(facts.length ? ['What you know about the user:', ...facts] : []),
       ...(past.length ? ['Earlier sessions, oldest first:', ...past] : []),
     ].join('\n')
@@ -463,19 +480,20 @@ export class TurnEngine {
   private async reply(extra?: Message, reaction?: string) {
     this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
     let written = ''
+    const mood = new MoodReader()
     const sentences = new SentenceSplitter()
     let failed: unknown
     let voiceQueue: Promise<number | undefined> = Promise.resolve(undefined) // sentences in line; carries the voice id
     const enqueue = (sentence: string) => {
-      voiceQueue = voiceQueue.then((id) => this.speak(sentence, id))
+      voiceQueue = voiceQueue.then((id) => this.speak(sentence, mood.mood, id))
       voiceQueue.catch(() => {}) // handled below, after the partner line
     }
     try {
-      const answer = this.chatStream([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])])
-      for await (const part of reaction ? withoutRepeat(answer, reaction) : answer) {
-        written += part
+      const answer = withoutMood(this.chatStream([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])]), mood)
+      for await (const text of reaction ? withoutRepeat(answer, reaction) : answer) {
+        written += text
         // One voice request per sentence, as soon as the sentence is complete.
-        sentences.add(part).forEach(enqueue)
+        sentences.add(text).forEach(enqueue)
       }
       sentences.end().forEach(enqueue)
     } catch (e) {
@@ -483,7 +501,7 @@ export class TurnEngine {
     }
     // After a failure the text so far stays: its complete sentences are already on the way to the voice.
     const text = clean(written)
-    if (text || !failed) this.push({ role: 'partner', text })
+    if (text || !failed) this.push({ role: 'partner', text, ...(mood.mood && { mood: mood.mood }) })
     if (failed) this.push({ role: 'error', text: this.ollamaError(failed) })
     try {
       await voiceQueue
@@ -497,10 +515,11 @@ export class TurnEngine {
       })
     }
     if (failed) return
-    // Silence counts from the end of the partner voice. One easier question per silence; after it the partner waits for the user.
+    // Silence counts from the end of the partner voice. First a check-in, then one new topic; after it the partner waits for the user.
     this.cancelSilence()
-    if (extra?.content === EASIER) return
-    this.silence = setTimeout(() => void this.priority({ role: 'user', content: EASIER }), Math.max(0, this.voiceEnd - Date.now()) + (this.o.silenceMs ?? 8000))
+    if (extra?.content === NEW_TOPIC) return
+    const next = extra?.content === CHECK_IN ? NEW_TOPIC : CHECK_IN
+    this.silence = setTimeout(() => void this.priority({ role: 'user', content: next }), Math.max(0, this.voiceEnd - Date.now()) + (this.o.silenceMs ?? 20_000))
     this.silence.unref?.()
   }
 
@@ -520,11 +539,11 @@ export class TurnEngine {
     }
   }
 
-  private async voiceId(v: Voice) {
-    const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { id: number }[] }[]
+  private async voiceId(v: Voice, mood?: Mood) {
+    const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { name: string; id: number }[] }[]
     const sp = speakers.find((s) => s.name === v.name)
     if (!sp) throw new VoiceNotFound(`voice "${v.name}" is not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
-    return sp.styles[0].id
+    return styleId(sp.styles, mood)
   }
 
   private async synthesize(v: Voice, id: number, text: string) {
@@ -536,10 +555,10 @@ export class TurnEngine {
   }
 
   // Speaks one sentence. Returns the voice id for the next one.
-  private async speak(sentence: string, id?: number) {
+  private async speak(sentence: string, mood?: Mood, id?: number) {
     const v = this.o.voice
     if (!v) return
-    id ??= await this.voiceId(v)
+    id ??= await this.voiceId(v, mood)
     this.play(await this.synthesize(v, id, sentence))
     return id
   }
@@ -549,6 +568,15 @@ export class TurnEngine {
     const ms = audio.length > 44 ? ((audio.length - 44) / Buffer.from(audio).readUInt32LE(28)) * 1000 : 0
     this.voiceEnd = Math.max(this.voiceEnd, Date.now()) + ms
     this.o.onAudio?.(audio)
+  }
+}
+
+// The reply text after its mood mark. The reader keeps the mood.
+async function* withoutMood(parts: AsyncIterable<string>, mood: MoodReader) {
+  try {
+    for await (const part of parts) yield mood.add(part)
+  } finally {
+    yield mood.end() // the stream ended or failed early
   }
 }
 
@@ -576,9 +604,9 @@ async function* withoutRepeat(parts: AsyncIterable<string>, reaction: string) {
   }
 }
 
-// Emoji and markdown would be read aloud. Every mark is inside one line, so a text can be cleaned line by line.
+// Emoji, markdown and repeated mood marks would be read aloud. Every mark is inside one line, so a text can be cleaned line by line.
 function clean(text: string) {
-  return text
+  return removeLaterMarks(text)
     .replace(/^[ \t]*(?:(?:>|(?:[-*+]|\d{1,2}[.)])[ \t\u3000])[ \t\u3000]*)+/gm, '') // "> ", "- ", "1. " at line start
     .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3*#`]/gu, '')
     .replace(/\[([^[\]\n]*)\]\([^)\n]*\)/g, '$1') // [text](url)
