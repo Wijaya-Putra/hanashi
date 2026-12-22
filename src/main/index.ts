@@ -1,20 +1,16 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { TurnEngine } from './engine'
-import { DEFAULTS, parseSettings } from './settings'
+import type { Settings } from './settings'
+import { loadSettings, saveSettings } from './settingsFile'
 import { startService, stopService, Service } from './services'
 import type { ChildProcess } from 'node:child_process'
 
 app.disableHardwareAcceleration() // saves VRAM for the models
 
-// Setting file: <userData>/settings.json, read at launch; "personality" is read again at each session start. "voice" is the AivisSpeech speaker name (まお or コハク).
+// Setting file: <userData>/settings.json, read at launch; "personality" and "voice" are read again at each session start. "voice" is an AivisSpeech speaker name.
 // "pushToTalk" is an optional key code (for example "F2"); empty means voice detection alone ends a turn.
-function loadSettings() {
-  const file = join(app.getPath('userData'), 'settings.json')
-  if (!existsSync(file)) writeFileSync(file, JSON.stringify(DEFAULTS, null, 2))
-  return parseSettings(readFileSync(file, 'utf-8'))
-}
+const settingsFile = () => join(app.getPath('userData'), 'settings.json')
 
 // Services the app starts when they are down. Paths are the per-user install folders.
 const programs = join(process.env.LOCALAPPDATA ?? '', 'Programs')
@@ -55,16 +51,16 @@ app.whenReady().then(() => {
     minWidth: 900,
     webPreferences: { preload: join(__dirname, '../preload/index.js') },
   })
-  const settings = loadSettings()
+  const settings = loadSettings(settingsFile())
   // The close work runs after the window is gone.
   const send = (channel: string, ...args: unknown[]) => void (win.isDestroyed() || win.webContents.send(channel, ...args))
   const engine = new TurnEngine({
     ollamaUrl: 'http://127.0.0.1:11434',
     model: 'gemma4:e4b',
-    voice: { url: 'http://127.0.0.1:10101', name: settings.voice },
+    voice: () => ({ url: 'http://127.0.0.1:10101', name: loadSettings(settingsFile()).voice }),
     whisperUrl: 'http://127.0.0.1:8080',
     silenceMs: settings.checkInMs,
-    personality: () => loadSettings().personality,
+    personality: () => loadSettings(settingsFile()).personality,
     onPartnerName: (name) => send('partnerName', name),
     onChange: (t) => send('transcript', t),
     onAudio: (wav) => send('audio', wav),
@@ -98,7 +94,10 @@ app.whenReady().then(() => {
   ipcMain.handle('cancelSilence', () => engine.cancelSilence())
   ipcMain.handle('translate', (_e, i: number) => engine.translate(i))
   ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
-  ipcMain.handle('settings', () => settings)
+  ipcMain.handle('settings', () => loadSettings(settingsFile()))
+  ipcMain.handle('saveSettings', (_e, changes: Partial<Settings>) => saveSettings(settingsFile(), changes))
+  ipcMain.handle('voices', () => engine.voices())
+  ipcMain.handle('previewVoice', (_e, name: string) => engine.previewVoice(name))
   ipcMain.handle('partnerName', () => engine.partnerName)
   ipcMain.handle('facts', () => engine.facts)
   ipcMain.handle('editFact', (_e, id: string, to: string) => engine.editFact(id, to))

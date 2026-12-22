@@ -10,9 +10,10 @@ Likes: good food, cooking, video games
 Daily life: works on weekdays, tries new ramen shops and plays games with friends on weekends
 Character: friendly, cheerful, curious about other people`;
 export const DEFAULTS = { voice: "コハク", pushToTalk: "", endOfTurnMs: 800, checkInMs: 20000, personality: PERSONALITY };
+export type Settings = typeof DEFAULTS;
 
 // A bad settings file must never stop the app: fall back to the defaults.
-export function parseSettings(text: string) {
+export function parseSettings(text: string): Settings {
   try {
     const s = JSON.parse(text.replace(/^\uFEFF/, ""));
     const str = (v: unknown, d: string) => (typeof v === "string" && v ? v : d);
