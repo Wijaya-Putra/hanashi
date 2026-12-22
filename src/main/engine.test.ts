@@ -602,6 +602,65 @@ test("speech that starts before the silence limit stops the check-in", async () 
   expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！"]);
 });
 
+test("mute stops the silence timer; unmute counts the whole silence again before the check-in", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？", "never"]), model: "x", silenceMs: 200 });
+  await e.start();
+  e.mute(true);
+  await new Promise((r) => setTimeout(r, 350));
+  expect(e.transcript).toHaveLength(1);
+  e.mute(false);
+  await new Promise((r) => setTimeout(r, 120));
+  expect(requests).toHaveLength(1); // no check-in at once
+  await vi.waitFor(() => expect(e.transcript.at(-1)!.text).toBe("まだいる？"), { interval: 5 });
+  e.cancelSilence();
+});
+
+test("a reply that ends while the learner is muted starts no silence timer; typing still works", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "いいね。", "never"]), model: "x", silenceMs: 50 });
+  await e.start();
+  e.mute(true);
+  await e.say("元気。");
+  await new Promise((r) => setTimeout(r, 200));
+  expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！", "元気。", "いいね。"]);
+});
+
+test("unmute goes on with the silence sequence: no second check-in, and nothing after the new topic", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "まだいる？", "ねこは元気？", "never"]), model: "x", silenceMs: 100 });
+  await e.start();
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(2), { interval: 5 });
+  e.mute(true);
+  e.mute(false);
+  await vi.waitFor(() => expect(e.transcript).toHaveLength(3), { interval: 5 });
+  expect(asked()[2]).toMatch(/新しい話題/);
+  e.mute(true);
+  e.mute(false);
+  await new Promise((r) => setTimeout(r, 250));
+  expect(e.transcript).toHaveLength(3);
+});
+
+test("unmute while the partner makes a reply brings no check-in on top of it", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "いいね。", "never"], undefined, (b) => (b.messages.length > 2 ? 200 : 0)), model: "x", silenceMs: 100 });
+  await e.start();
+  const said = e.say("元気。");
+  await vi.waitFor(() => expect(requests).toHaveLength(2), { interval: 5 });
+  e.mute(true);
+  e.mute(false);
+  await said;
+  e.cancelSilence();
+  await new Promise((r) => setTimeout(r, 150));
+  expect(asked()).toHaveLength(2);
+});
+
+test("speech that arrives while the learner is muted is not part of the talk", async () => {
+  const whisper = await fakeWhisper("ひみつ。");
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "never"]), model: "x", whisperUrl: whisper.url });
+  await e.start();
+  e.mute(true);
+  await e.hear(new Float32Array(1600));
+  whisper.close();
+  expect(e.transcript.map((l) => l.text)).toEqual(["こんにちは！"]);
+});
+
 test("each card adds its grammar tag to the mistake bank file; OK cards add nothing", async () => {
   const mistakeBank = join(mkdtempSync(join(tmpdir(), "hanashi-")), "mistakes.json");
   const tags: Record<string, string> = { a: "past tense", b: "particle は/が", c: "past tense", d: "OK" };

@@ -14,6 +14,8 @@
 
 **Check-in**: The one short line the partner says after a long silence from the learner. It asks if the learner is still there and offers help or a new topic. It never repeats or rewords the last question. If the learner stays silent, the partner opens one new topic from memory, and then it waits until the learner speaks.
 
+**Mute**: The learner turns the microphone off during a session. The silence does not count, so no check-in and no new topic comes. Typing still works.
+
 **Personality**: Who the partner is: name, age, likes and daily life. The learner writes it. It is the base that the partner never contradicts. The partner name on the screen comes from it.
 
 **Mood**: The feeling of one partner reply: normal, happy, calm, sad, teasing or sleepy. The partner picks it. The voice speaks the reply in the style nearest to that mood.

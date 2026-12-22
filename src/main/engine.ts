@@ -164,6 +164,8 @@ export class TurnEngine {
   private pending: Line[] = [] // user lines that wait for a card
   private cardCall?: AbortController
   private silence?: NodeJS.Timeout
+  private afterSilence?: string // what the next silence brings; nothing while a reply runs and after the new topic
+  private muted = false
   private voiceEnd = 0 // time when the last audio sent to the window stops playing
   private voice?: Voice
   private model: string
@@ -492,7 +494,7 @@ export class TurnEngine {
 
   // Speech in: 16 kHz mono samples from voice detection. The WAV stays in memory; no audio file is written.
   async hear(samples: Float32Array) {
-    if (this.session !== 'on') return
+    if (this.session !== 'on' || this.muted) return
     const talk = this.replyCall // End replaces it
     const form = new FormData()
     form.append('file', new Blob([wav(samples)], { type: 'audio/wav' }), 'speech.wav')
@@ -524,6 +526,21 @@ export class TurnEngine {
   // The user started to speak: no check-in or new topic now.
   cancelSilence() {
     clearTimeout(this.silence)
+  }
+
+  // Muted: no check-in and no new topic. Unmute counts the whole silence again. The learner can still type.
+  mute(on: boolean) {
+    this.muted = on
+    this.cancelSilence()
+    if (!on) this.waitForSilence()
+  }
+
+  // Silence counts from the end of the partner voice.
+  private waitForSilence() {
+    const next = this.afterSilence
+    if (!next || this.muted || this.session !== 'on') return
+    this.silence = setTimeout(() => void this.priority({ role: 'user', content: next }), Math.max(0, this.voiceEnd - Date.now()) + this.silenceMs)
+    this.silence.unref?.()
   }
 
   // Translate-on-tap: one extra model call. The translation stays on the line and is not part of the talk history.
@@ -691,6 +708,7 @@ export class TurnEngine {
   // The history is read when the reply starts, so a reply that waited in line sees the replies before it.
   private async reply(signal: AbortSignal, extra?: Message, reaction?: string) {
     this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
+    this.afterSilence = undefined
     let written = ''
     const mood = new MoodReader()
     const sentences = new SentenceSplitter()
@@ -729,12 +747,11 @@ export class TurnEngine {
       })
     }
     if (failed || this.session !== 'on') return
-    // Silence counts from the end of the partner voice. First a check-in, then one new topic; after it the partner waits for the user.
+    // First a check-in, then one new topic; after it the partner waits for the user.
     this.cancelSilence()
     if (extra?.content === NEW_TOPIC) return
-    const next = extra?.content === CHECK_IN ? NEW_TOPIC : CHECK_IN
-    this.silence = setTimeout(() => void this.priority({ role: 'user', content: next }), Math.max(0, this.voiceEnd - Date.now()) + this.silenceMs)
-    this.silence.unref?.()
+    this.afterSilence = extra?.content === CHECK_IN ? NEW_TOPIC : CHECK_IN
+    this.waitForSilence()
   }
 
   // Launch: make the reactions. This also loads the voice, because AivisSpeech loads it at the first synthesis.

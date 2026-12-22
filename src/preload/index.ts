@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('hanashi', {
   session: () => ipcRenderer.invoke('session'),
   say: (text: string) => ipcRenderer.invoke('say', text),
   hear: (samples: Float32Array) => ipcRenderer.invoke('hear', samples),
+  ready: () => ipcRenderer.invoke('ready'),
+  mute: (on: boolean) => ipcRenderer.invoke('mute', on),
   cancelSilence: () => ipcRenderer.invoke('cancelSilence'),
   translate: (i: number) => ipcRenderer.invoke('translate', i),
   furigana: (i: number) => ipcRenderer.invoke('furigana', i),
