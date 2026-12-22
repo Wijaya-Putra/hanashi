@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('hanashi', {
   translate: (i: number) => ipcRenderer.invoke('translate', i),
   furigana: (i: number) => ipcRenderer.invoke('furigana', i),
   settings: () => ipcRenderer.invoke('settings'),
+  partnerName: () => ipcRenderer.invoke('partnerName'),
+  onPartnerName: (cb: (name: string) => void) => ipcRenderer.on('partnerName', (_e, n) => cb(n)),
   facts: () => ipcRenderer.invoke('facts'),
   editFact: (id: string, to: string) => ipcRenderer.invoke('editFact', id, to),
   deleteFact: (id: string) => ipcRenderer.invoke('deleteFact', id),

@@ -8,7 +8,7 @@ import type { ChildProcess } from 'node:child_process'
 
 app.disableHardwareAcceleration() // saves VRAM for the models
 
-// Setting file: <userData>/settings.json, read once per launch. "voice" is the AivisSpeech speaker name (まお or コハク).
+// Setting file: <userData>/settings.json, read at launch; "personality" is read again at each session start. "voice" is the AivisSpeech speaker name (まお or コハク).
 // "pushToTalk" is an optional key code (for example "F2"); empty means voice detection alone ends a turn.
 function loadSettings() {
   const file = join(app.getPath('userData'), 'settings.json')
@@ -62,6 +62,8 @@ app.whenReady().then(() => {
     voice: { url: 'http://127.0.0.1:10101', name: settings.voice },
     whisperUrl: 'http://127.0.0.1:8080',
     silenceMs: settings.checkInMs,
+    personality: () => loadSettings().personality,
+    onPartnerName: (name) => win.webContents.send('partnerName', name),
     onChange: (t) => win.webContents.send('transcript', t),
     onAudio: (wav) => win.webContents.send('audio', wav),
     onFacts: (facts, added) => win.webContents.send('facts', facts, added),
@@ -91,6 +93,7 @@ app.whenReady().then(() => {
   ipcMain.handle('translate', (_e, i: number) => engine.translate(i))
   ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
   ipcMain.handle('settings', () => settings)
+  ipcMain.handle('partnerName', () => engine.partnerName)
   ipcMain.handle('facts', () => engine.facts)
   ipcMain.handle('editFact', (_e, id: string, to: string) => engine.editFact(id, to))
   ipcMain.handle('deleteFact', (_e, id: string) => engine.deleteFact(id))

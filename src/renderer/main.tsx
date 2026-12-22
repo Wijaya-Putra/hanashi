@@ -33,7 +33,9 @@ const api = (window as unknown as {
     cancelSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
-    settings(): Promise<{ pushToTalk: string; voice: string; endOfTurnMs: number }>
+    settings(): Promise<{ pushToTalk: string; endOfTurnMs: number }>
+    partnerName(): Promise<string>
+    onPartnerName(cb: (name: string) => void): void
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
     facts(): Promise<Fact[]>
@@ -223,7 +225,7 @@ function App() {
   const [furigana, setFurigana] = useState(false)
   const asked = useRef(new Set<number>()) // lines already sent for readings
   const [shown, setShown] = useState(new Set<number>()) // partner lines with the translation open
-  const [partner, setPartner] = useState('') // the voice name is the partner name
+  const [partner, setPartner] = useState('') // from the personality
 
   // With the switch on, each line with kanji gets its readings once.
   useEffect(() => {
@@ -252,7 +254,8 @@ function App() {
     api.onTranscript(setLines)
     api.onAudio(enqueue)
     api.facts().then(setFacts)
-    api.settings().then((s) => setPartner(s.voice))
+    api.onPartnerName(setPartner)
+    api.partnerName().then(setPartner)
     api.onFacts((f, added) => {
       setFacts(f)
       setNewFactIds((n) => newFacts(n, f, added))

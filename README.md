@@ -50,16 +50,17 @@ If Ollama gives an error, close Chrome and other programs that use the graphics 
 
 ## Settings
 
-The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. It reads the file once per launch.
+The app writes `settings.json` in the Electron user-data folder (`%APPDATA%\hanashi`) on the first launch. It reads the file at launch, and `personality` again at each session start.
 
 ```json
-{ "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800, "checkInMs": 20000 }
+{ "voice": "コハク", "pushToTalk": "", "endOfTurnMs": 800, "checkInMs": 20000, "personality": "Name: ハル\nLikes: good food, video games" }
 ```
 
 - `voice`: the AivisSpeech speaker name, `まお` or `コハク`.
 - `pushToTalk`: a key code such as `"F2"`. Empty means voice detection alone ends a turn.
 - `endOfTurnMs`: how long the app waits after you stop speaking before it ends your turn, in milliseconds. The default is `800` (0.8 seconds). Raise it, for example to `1400`, if the app cuts you off while you think of a word. A higher value makes every reply start later. It must be a number from `400` to `5000`; any other value gives the default. Push-to-talk ignores it. If your `settings.json` does not have this field, add it.
 - `checkInMs`: how long the partner waits in silence before it checks in, in milliseconds, counted from the end of its voice. The same time passes again before it opens a new topic. The default is `20000` (20 seconds). It must be a number from `5000` to `300000`; any other value gives the default.
+- `personality`: who the partner is (name, age, likes, daily life), at most 500 characters. The app cuts a longer text. It is the same for every voice. Write `\n` for a new line. Put the name in a line such as `Name: ハル` or `名前：ハル`: the Talk screen shows it on the partner lines. Without a name, the screen shows "Partner". Empty or missing gives the built-in partner, ハル. A change applies at the next session start.
 
 ## Your data
 
