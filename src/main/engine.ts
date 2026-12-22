@@ -78,6 +78,7 @@ export class TurnEngine {
   private pending: Line[] = [] // user lines that wait for a card
   private cardCall?: AbortController
   private silence?: NodeJS.Timeout
+  private voiceEnd = 0 // time when the last audio sent to the window stops playing
   summary = '' // rolling summary of the lines before `summarized`
   private summarized = 0
   private file?: string
@@ -343,14 +344,37 @@ export class TurnEngine {
     return top.length ? `この学習者がよく間違える文法: ${top.join('、')}。自然な会話の中で、これを使う機会を作ってください。` : ''
   }
 
-  private async chat(messages: { role: string; content: string }[], format?: object, signal?: AbortSignal) {
+  private async request(messages: { role: string; content: string }[], stream: boolean, format?: object, signal?: AbortSignal) {
     const r = await fetch(`${this.o.ollamaUrl}/api/chat`, {
       method: 'POST',
       signal,
-      body: JSON.stringify({ model: this.o.model, stream: false, think: false, options: { num_ctx: 4096 }, format, messages }),
+      body: JSON.stringify({ model: this.o.model, stream, think: false, options: { num_ctx: 4096 }, format, messages }),
     })
     if (!r.ok) throw new OllamaFailed(`HTTP ${r.status}: ${((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'no reason given'}`)
+    return r
+  }
+
+  private async chat(messages: { role: string; content: string }[], format?: object, signal?: AbortSignal) {
+    const r = await this.request(messages, false, format, signal)
     return ((await r.json()) as { message: { content: string } }).message.content
+  }
+
+  // The answer in parts, as the model writes it. Ollama sends one JSON object per line; a network chunk can end anywhere, also inside a character.
+  private async *chatStream(messages: { role: string; content: string }[]) {
+    const r = await this.request(messages, true)
+    const read = (line: string) => {
+      const part = JSON.parse(line) as { message?: { content: string }; error?: string }
+      if (part.error) throw new OllamaFailed(part.error) // the HTTP status was already sent as OK
+      return part.message?.content ?? ''
+    }
+    const utf8 = new TextDecoder()
+    let buf = ''
+    for await (const chunk of r.body!) {
+      const lines = (buf + utf8.decode(chunk, { stream: true })).split('\n')
+      buf = lines.pop()!
+      for (const line of lines) if (line.trim()) yield read(line)
+    }
+    if (buf.trim()) yield read(buf)
   }
 
   private ollamaError(e: unknown) {
@@ -395,59 +419,80 @@ export class TurnEngine {
   // The history is read when the reply starts, so a reply that waited in line sees the replies before it.
   private async reply(extra?: { role: string; content: string }) {
     this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
-    try {
-      const text = (await this.chat([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])]))
-        .replace(/\p{Extended_Pictographic}|\uFE0F|[*#`]/gu, '') // emoji and markdown would be read aloud
-        .trim()
-      this.push({ role: 'partner', text })
-      const talkMs = await this.speak(text)
-      // Silence counts from the end of the partner voice. One easier question per silence; after it the partner waits for the user.
-      this.cancelSilence()
-      if (extra?.content === EASIER) return
-      this.silence = setTimeout(() => void this.priority({ role: 'user', content: EASIER }), talkMs + (this.o.silenceMs ?? 8000))
-      this.silence.unref?.()
-    } catch (e) {
-      this.push({
-        role: 'error',
-        text: this.ollamaError(e),
-      })
+    let written = ''
+    let rest = '' // the sentence that is not complete yet
+    let failed: unknown
+    let voice: Promise<number | undefined> = Promise.resolve(undefined) // sentences in line; carries the voice id
+    const say = (sentence: string) => {
+      const text = clean(sentence)
+      if (!/[^。？！?!\s]/.test(text)) return
+      voice = voice.then((id) => this.speak(text, id))
+      voice.catch(() => {}) // handled below, after the partner line
     }
-  }
-
-  // Returns the time in ms until the voice stops playing, from the WAV lengths.
-  private async speak(text: string) {
-    const v = this.o.voice
-    if (!v) return 0
-    let first = 0
-    let played = 0
     try {
-      const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { id: number }[] }[]
-      const sp = speakers.find((s) => s.name === v.name)
-      if (!sp) throw new VoiceNotFound(`voice "${v.name}" is not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
-      const id = sp.styles[0].id
-      // One request per sentence: the first sound starts after one sentence, not after the whole reply.
-      for (const sentence of text.match(/[^。？！?!\n]+[。？！?!]?/g) ?? []) {
-        if (!sentence.trim()) continue
-        const q = await fetch(`${v.url}/audio_query?speaker=${id}&text=${encodeURIComponent(sentence)}`, { method: 'POST' })
-        if (!q.ok) throw new Error(`HTTP ${q.status}`)
-        const w = await fetch(`${v.url}/synthesis?speaker=${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await q.text() })
-        if (!w.ok) throw new Error(`HTTP ${w.status}`)
-        const audio = new Uint8Array(await w.arrayBuffer())
-        first ||= Date.now()
-        if (audio.length > 44) played += ((audio.length - 44) / Buffer.from(audio).readUInt32LE(28)) * 1000
-        this.o.onAudio?.(audio)
+      for await (const part of this.chatStream([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])])) {
+        written += part
+        // One voice request per sentence, as soon as the sentence is complete.
+        const sentences = (rest + part).split(/(?<=[。？！?!\n])/)
+        rest = /[。？！?!\n]$/.test(sentences.at(-1)!) ? '' : sentences.pop()!
+        sentences.forEach(say)
       }
+      say(rest)
+    } catch (e) {
+      failed = e
+    }
+    // After a failure the text so far stays: its complete sentences are already on the way to the voice.
+    const text = clean(written)
+    if (text || !failed) this.push({ role: 'partner', text })
+    if (failed) this.push({ role: 'error', text: this.ollamaError(failed) })
+    try {
+      await voice
     } catch (e) {
       this.push({
         role: 'error',
         text:
           e instanceof VoiceNotFound
             ? `AivisSpeech: ${e.message}. Change "voice" in settings.json and restart the app.`
-            : `AivisSpeech voice failed at ${v.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
+            : `AivisSpeech voice failed at ${this.o.voice?.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
       })
     }
-    return Math.max(0, first + played - Date.now())
+    if (failed) return
+    // Silence counts from the end of the partner voice. One easier question per silence; after it the partner waits for the user.
+    this.cancelSilence()
+    if (extra?.content === EASIER) return
+    this.silence = setTimeout(() => void this.priority({ role: 'user', content: EASIER }), Math.max(0, this.voiceEnd - Date.now()) + (this.o.silenceMs ?? 8000))
+    this.silence.unref?.()
   }
+
+  // Speaks one sentence. Returns the voice id for the next one.
+  private async speak(sentence: string, id?: number) {
+    const v = this.o.voice
+    if (!v) return
+    if (id === undefined) {
+      const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { id: number }[] }[]
+      const sp = speakers.find((s) => s.name === v.name)
+      if (!sp) throw new VoiceNotFound(`voice "${v.name}" is not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
+      id = sp.styles[0].id
+    }
+    const q = await fetch(`${v.url}/audio_query?speaker=${id}&text=${encodeURIComponent(sentence)}`, { method: 'POST' })
+    if (!q.ok) throw new Error(`HTTP ${q.status}`)
+    const w = await fetch(`${v.url}/synthesis?speaker=${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await q.text() })
+    if (!w.ok) throw new Error(`HTTP ${w.status}`)
+    this.play(new Uint8Array(await w.arrayBuffer()))
+    return id
+  }
+
+  // The window plays each WAV after the one before it, so the end moves by the WAV length.
+  private play(audio: Uint8Array) {
+    const ms = audio.length > 44 ? ((audio.length - 44) / Buffer.from(audio).readUInt32LE(28)) * 1000 : 0
+    this.voiceEnd = Math.max(this.voiceEnd, Date.now()) + ms
+    this.o.onAudio?.(audio)
+  }
+}
+
+// Emoji and markdown would be read aloud.
+function clean(text: string) {
+  return text.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3*#`]/gu, '').trim()
 }
 
 // 16-bit PCM WAV, 16 kHz mono: the format whisper.cpp reads without ffmpeg.
