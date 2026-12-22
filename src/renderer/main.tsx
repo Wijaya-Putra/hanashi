@@ -32,7 +32,7 @@ const api = (window as unknown as {
     cancelSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
-    settings(): Promise<{ pushToTalk: string; voice: string }>
+    settings(): Promise<{ pushToTalk: string; voice: string; endOfTurnMs: number }>
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
     facts(): Promise<Fact[]>
@@ -247,7 +247,7 @@ function App() {
     })
     api.start().then(() => ((busyRef.current = false), setBusy(false)))
     // Headphones only: the partner voice must not reach the microphone.
-    api.settings().then(async ({ pushToTalk }) => {
+    api.settings().then(async ({ pushToTalk, endOfTurnMs }) => {
       let vad: MicVAD
       try {
         vad = await MicVAD.new({
@@ -256,6 +256,7 @@ function App() {
           onnxWASMBasePath: new URL('vad/', location.href).href,
           startOnLoad: !pushToTalk,
           submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
+          redemptionMs: endOfTurnMs, // the silence that ends a turn
           ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
           onSpeechStart: () => void api.cancelSilence(), // a long answer must not get an easier question in the middle
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
