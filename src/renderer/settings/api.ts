@@ -1,3 +1,4 @@
+import type { ServiceStatus } from '../../main/services'
 import type { Settings } from '../../main/settings'
 
 export type { Settings }
@@ -10,6 +11,9 @@ export const api = (window as unknown as {
     saveSettings(changes: Partial<Settings>): Promise<void>
     voices(): Promise<string[]> // rejects when AivisSpeech is down
     previewVoice(name: string): Promise<Uint8Array>
+    models(): Promise<string[]> // rejects when Ollama is down
+    whisperStatus(): Promise<ServiceStatus>
+    openDataFolder(): Promise<void>
   }
 }).hanashi
 

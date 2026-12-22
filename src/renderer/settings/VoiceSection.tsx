@@ -1,30 +1,18 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, reason, type Save } from './api'
 import { pill, Section } from './Section'
+import { useRetry } from './useRetry'
 
 const DETAILS: Record<string, string> = { コハク: 'Kohaku · ACML 1.0', まお: 'Mao · ACML 1.0' } // from docs/voice-licenses.md
-const RETRY_MS = 3000 // AivisSpeech can still be starting
 
 export function VoiceSection({ value, save, play }: { value: string; save: Save; play: (wav: Uint8Array) => Promise<unknown> }) {
-  const [voices, setVoices] = useState<string[]>() // undefined: not asked yet; empty: AivisSpeech is down
+  // undefined: not asked yet; empty: AivisSpeech is down
+  const voices = useRetry(() => api.voices().catch((): string[] => []), (names) => names.length > 0)
   const [playing, setPlaying] = useState('')
   const [error, setError] = useState('')
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>
-    let left = false
-    const load = async () => {
-      const names = await api.voices().catch(() => [])
-      if (left) return
-      setVoices(names)
-      if (!names.length) timer = setTimeout(load, RETRY_MS)
-    }
-    void load()
-    return () => ((left = true), clearTimeout(timer))
-  }, [])
 
   async function preview(name: string) {
     setPlaying(name)

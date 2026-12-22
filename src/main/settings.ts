@@ -4,6 +4,8 @@
 // model: a model installed in Ollama; it writes the partner's lines, the cards, the summaries and the facts.
 // furiganaOnStart: the ふりがな switch on the Talk screen is on when the app opens.
 // personality: who the partner is, the same for every voice.
+export const CHECK_IN_MIN = 5000;
+export const CHECK_IN_MAX = 300_000;
 export const PERSONALITY_LIMIT = 500; // characters
 const PERSONALITY = `Name: ハル
 Age: about the same as the learner
@@ -24,7 +26,7 @@ export function parseSettings(text: string): Settings {
       voice: str(s?.voice, DEFAULTS.voice),
       pushToTalk: str(s?.pushToTalk, DEFAULTS.pushToTalk),
       endOfTurnMs: ms(s?.endOfTurnMs, 400, 5000, DEFAULTS.endOfTurnMs),
-      checkInMs: ms(s?.checkInMs, 5000, 300_000, DEFAULTS.checkInMs),
+      checkInMs: ms(s?.checkInMs, CHECK_IN_MIN, CHECK_IN_MAX, DEFAULTS.checkInMs),
       model: str(s?.model, DEFAULTS.model),
       furiganaOnStart: s?.furiganaOnStart === true,
       personality: str(s?.personality, "").trim().slice(0, PERSONALITY_LIMIT) || DEFAULTS.personality,

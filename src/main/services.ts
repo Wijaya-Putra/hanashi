@@ -1,8 +1,17 @@
 import { ChildProcess, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 
 export type Service = { name: string; url: string; cmd: string; args?: string[]; cwd?: string }
 
 const answers = (url: string) => fetch(url, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false)
+
+export type ServiceStatus = 'running' | 'stopped' | 'missing'
+
+// Settings screen: a service that answers is fine, wherever it runs from. Otherwise its program and files must be there.
+export async function serviceStatus(s: Service, files: string[]): Promise<ServiceStatus> {
+  if (await answers(s.url)) return 'running'
+  return [s.cmd, ...files].every((f) => existsSync(f)) ? 'stopped' : 'missing'
+}
 
 // Starts the service unless it already answers. Returns the child to stop later, or null if it was already up.
 export async function startService(s: Service, timeoutMs = 90_000): Promise<ChildProcess | null> {

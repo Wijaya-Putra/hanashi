@@ -8,6 +8,7 @@ import { createMicGate } from './micGate'
 import { createMicSwitch } from './micSwitch'
 import { PartnerPanel, type PartnerState } from './PartnerPanel'
 import { leaveMemory, newFacts } from './newFacts'
+import { keyLabel } from './keyLabel'
 import { changedPart } from './changedPart'
 import { errorTitle } from './errorTitle'
 import { SettingsScreen } from './settings/SettingsScreen'
@@ -28,6 +29,7 @@ const PROFILE_LIMIT = 30 // mirrors PROFILE_LIMIT in src/main/engine.ts
 const draftLabel = (
   <Badge variant="outline" className="rounded border-dashed border-(--color-dashed) px-1.5 py-px text-[11px] font-semibold tracking-[0.08em] text-muted-foreground">DRAFT</Badge>
 )
+type TalkSettings = { voice: string; pushToTalk: string; endOfTurnMs: number; furiganaOnStart: boolean }
 const api = (window as unknown as {
   hanashi: {
     start(): Promise<void>
@@ -42,7 +44,7 @@ const api = (window as unknown as {
     cancelSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
-    settings(): Promise<{ voice: string; pushToTalk: string; endOfTurnMs: number }>
+    settings(): Promise<TalkSettings>
     partnerName(): Promise<string>
     onPartnerName(cb: (name: string) => void): void
     onTranscript(cb: (t: Line[]) => void): void
@@ -316,7 +318,27 @@ function App() {
   useEffect(() => {
     // The microphone is open only during a session.
     let state: SessionState = 'off'
-    let pushToTalkKey: string | undefined // set when the settings are read; empty: the microphone is open all the time
+    let pushToTalk: string | undefined // set when the settings are read; empty: the microphone is open all the time
+    let vad: MicVAD | undefined
+    let turnEnd = {} // the voice detection options that end a turn
+    // At launch and at each session start, so a change never applies during a session.
+    const apply = (s: TalkSettings) => {
+      pushToTalk = s.pushToTalk
+      setVoice(s.voice)
+      setMic(
+        pushToTalk ? (
+          <>
+            Hold <kbd className="rounded border border-b-2 border-line-strong bg-card px-[5px] font-[inherit]">{keyLabel(pushToTalk)}</kbd> to talk when the text box isn’t active, or type in Japanese (headphones only).
+          </>
+        ) : (
+          'Speak, or type in Japanese (headphones only).'
+        ),
+      )
+      // endOfTurnMs is the silence that ends a turn. With the key, only its release ends the turn. 400 is the vad-web default.
+      turnEnd = pushToTalk ? { redemptionMs: 600_000, minSpeechMs: 0 } : { redemptionMs: s.endOfTurnMs, minSpeechMs: 400 }
+      vad?.setOptions(turnEnd)
+      micSwitch.want(state === 'on' && !pushToTalk)
+    }
     const follow = (s: SessionState) => {
       state = s
       setSession(s)
@@ -324,10 +346,8 @@ function App() {
         setStarting(false)
         asked.current.clear() // line numbers start again
         setShown(new Set())
-        void api.settings().then(({ voice }) => setVoice(voice)) // a new voice applies from this session
-      }
-      if (s !== 'on') micSwitch.want(false)
-      else if (pushToTalkKey === '') micSwitch.want(true)
+        void api.settings().then(apply)
+      } else micSwitch.want(false)
     }
     showSpeaking = setSpeaking
     showMic = (open, error) => {
@@ -352,35 +372,29 @@ function App() {
       setNewFactIds((n) => newFacts(n, f, added))
     })
     // Headphones only: the partner voice must not reach the microphone.
-    api.settings().then(async ({ voice, pushToTalk, endOfTurnMs }) => {
-      setVoice(voice)
-      pushToTalkKey = pushToTalk
-      setMic(
-        pushToTalk ? (
-          <>
-            Hold <kbd className="rounded border border-b-2 border-line-strong bg-card px-[5px] font-[inherit]">{pushToTalk}</kbd> to talk when the text box isn’t active, or type in Japanese (headphones only).
-          </>
-        ) : (
-          'Speak, or type in Japanese (headphones only).'
-        ),
-      )
-      if (pushToTalk) {
-        addEventListener('keydown', (e) => state === 'on' && e.code === pushToTalk && !e.repeat && micSwitch.want(true))
-        addEventListener('keyup', (e) => e.code === pushToTalk && micSwitch.want(false))
-      } else micSwitch.want(state === 'on')
+    const isKey = (e: KeyboardEvent) => state === 'on' && !!pushToTalk && e.code === pushToTalk
+    addEventListener('keydown', (e) => {
+      if (!isKey(e) || (e.target as Element).matches('input, textarea')) return // in a text box the key only types
+      e.preventDefault() // Space must not press a button too
+      if (!e.repeat) micSwitch.want(true)
+    })
+    addEventListener('keyup', (e) => isKey(e) && micSwitch.want(false))
+    api.settings().then(async (s) => {
+      setFurigana(s.furiganaOnStart)
+      apply(s)
       try {
-        const vad = await MicVAD.new({
+        const loaded = await MicVAD.new({
           // Full URL: a relative path resolves against the bundled library module, not the page.
           baseAssetPath: new URL('vad/', location.href).href,
           onnxWASMBasePath: new URL('vad/', location.href).href,
           getStream: openMic,
           resumeStream: openMic,
           startOnLoad: false,
-          redemptionMs: endOfTurnMs, // the silence that ends a turn
-          ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
           onSpeechStart: () => void api.cancelSilence(), // a long answer must not get a check-in in the middle
           onSpeechEnd: (samples) => void (micSwitch.takesSpeech() && turn(() => api.hear(samples))),
         })
+        vad = loaded
+        vad.setOptions(turnEnd)
         micSwitch.load(vad)
       } catch (e) {
         showMic(false, e)
