@@ -1,6 +1,6 @@
 import { createServer, Server, ServerResponse } from "node:http";
 import { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -1718,4 +1718,143 @@ test.each([
   const e = new TurnEngine({ ollamaUrl: await fakeOllama([reply]), model: "x" });
   await e.start();
   expect(e.transcript).toEqual([{ role: "partner", text }]);
+});
+
+// The last message of the last streamed call: after start(), the greeting prompt.
+const greetPrompt = () => requests.filter((r) => r.stream).at(-1)!.messages.at(-1)!.content;
+const GAP_WORDS = /久しぶり|また来たね|最後に話した/;
+
+test.each([
+  [5, "おはよう"],
+  [10, "おはよう"],
+  [11, "こんにちは"],
+  [17, "こんにちは"],
+  [18, "こんばんは"],
+  [2, "こんばんは"],
+])("the first session ever at %i:05 greets with %s, without gap words", async (hour, word) => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["やあ！"]), model: "x", sessionDir: tmp(), now: () => new Date(2026, 2, 1, hour, 5) });
+  await e.start();
+  expect(greetPrompt()).toContain(`${hour}:05`);
+  expect(greetPrompt().match(/おはよう|こんにちは|こんばんは/g)).toEqual([word]);
+  expect(greetPrompt()).not.toMatch(GAP_WORDS);
+});
+
+test("the first question follows up on the last session, else on a fact, else it is general; only what exists is offered", async () => {
+  const sessionDir = tmp();
+  const profileFile = join(tmp(), "profile.json");
+  const greeting = async () => {
+    const e = new TurnEngine({ ollamaUrl: await fakeOllama(["やあ！"]), model: "x", sessionDir, profileFile, now: () => new Date(2026, 2, 6, 9) });
+    await e.start();
+    server!.close();
+    return greetPrompt();
+  };
+  const nothing = await greeting();
+  expect(nothing).toMatch(/だれにでも/);
+  expect(nothing).not.toMatch(/前回の会話|覚えていること/); // the model would invent a memory
+  writeFileSync(profileFile, JSON.stringify({ facts: [{ text: "Has a cat.", quote: "ねこ", sessions: 3 }] }));
+  const facts = await greeting();
+  expect(facts).toMatch(/覚えていること.*だれにでも/s);
+  expect(facts).not.toMatch(/前回の会話/);
+  writeFileSync(join(sessionDir, "2026-03-01T00-00-00-000Z.json"), JSON.stringify({ transcript: [], summary: "Exam on 2026-03-03." }));
+  const all = await greeting();
+  expect(all).toMatch(/前回の会話.*どうだった？.*覚えていること.*だれにでも/s);
+  expect(all).toContain("2026-03-06"); // so that the partner knows if a planned day is over
+});
+
+// A talk that starts at one time and ends at another, then the greeting of the next session: without a restart, and after one.
+async function nextGreetings(start: Date, end: Date, next: Date) {
+  const opts = { ollamaUrl: await fakeOllama(["やあ！", "いいね。", "またね！", "SUMMARY", "やあ！", "やあ！"]), model: "x", sessionDir: tmp() };
+  let now = start;
+  const e = new TurnEngine({ ...opts, now: () => now });
+  await e.start();
+  await e.say("うん。");
+  now = end;
+  await e.end();
+  now = new Date(next.getTime() - 1000); // a late change of the old session does not move its end
+  await vi.waitFor(() => expect(e.transcript[1].card).toBeDefined());
+  e.note("late error");
+  const restarted = new TurnEngine({ ...opts, now: () => next });
+  await restarted.start();
+  const afterRestart = greetPrompt();
+  now = next;
+  // The restarted engine made a newer session file. Remove it, so that both greetings follow the same session.
+  rmSync(join(opts.sessionDir, `${next.toISOString().replace(/[:.]/g, "-")}.json`));
+  await e.start();
+  return [greetPrompt(), afterRestart];
+}
+
+test("on the same day, the partner says また来たね, also without a restart", async () => {
+  for (const p of await nextGreetings(new Date(2026, 2, 1, 9), new Date(2026, 2, 1, 10), new Date(2026, 2, 1, 19))) {
+    expect(p).toContain("また来たね");
+    expect(p).toContain("こんばんは");
+    expect(p).not.toContain("久しぶり");
+  }
+});
+
+test("after 3 days, the partner says 久しぶり, also without a restart", async () => {
+  for (const p of await nextGreetings(new Date(2026, 2, 1, 21), new Date(2026, 2, 1, 22), new Date(2026, 2, 4, 9))) {
+    expect(p).toContain("久しぶり");
+    expect(p).toContain("3日前");
+    expect(p).not.toContain("また来たね");
+  }
+});
+
+test("the gap counts from the end of the last session, not from its start", async () => {
+  // Start on day 1, end after midnight on day 2, next session on day 4: 2 days.
+  for (const p of await nextGreetings(new Date(2026, 2, 1, 23), new Date(2026, 2, 2, 0, 30), new Date(2026, 2, 4, 9))) {
+    expect(p).toContain("2日前");
+    expect(p).not.toMatch(/久しぶり|また来たね/);
+  }
+});
+
+const START = new Date(2026, 2, 1, 23);
+const oldFile = (dir: string, session: object | string, savedAt?: Date) => {
+  const file = join(dir, `${START.toISOString().replace(/[:.]/g, "-")}.json`);
+  writeFileSync(file, typeof session === "string" ? session : JSON.stringify(session));
+  if (savedAt) utimesSync(file, savedAt, savedAt);
+};
+const TALK = { transcript: [{ role: "partner", text: "やあ！" }], summary: "" };
+
+test.each([
+  ["its last save", new Date(2026, 2, 2, 0, 30), "2日前"],
+  ["its start, when the file was copied later", undefined, "3日前"],
+])("a session file without an end time gives a gap from %s", async (_, savedAt, gap) => {
+  const sessionDir = tmp();
+  oldFile(sessionDir, TALK, savedAt);
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["やあ！"]), model: "x", sessionDir, now: () => new Date(2026, 2, 4, 9) });
+  await e.start();
+  expect(greetPrompt()).toContain(gap);
+});
+
+test.each([
+  ["a broken session file", "{"],
+  ["a session where the partner never spoke", { transcript: [{ role: "error", text: "Ollama is not reachable" }], summary: "" }],
+])("%s gives no gap words", async (_, session) => {
+  const sessionDir = tmp();
+  oldFile(sessionDir, session);
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["やあ！"]), model: "x", sessionDir, now: () => new Date(2026, 2, 4, 9) });
+  await e.start();
+  expect(greetPrompt()).not.toMatch(GAP_WORDS);
+});
+
+test("a session that a crash stopped ends at its last line", async () => {
+  const opts = { ollamaUrl: await fakeOllama(["やあ！", "いいね。", "やあ！"]), model: "x", sessionDir: tmp() };
+  let now = new Date(2026, 2, 1, 23);
+  const e = new TurnEngine({ ...opts, now: () => now });
+  await e.start();
+  now = new Date(2026, 2, 2, 0, 30);
+  await e.say("うん。");
+  await new TurnEngine({ ...opts, now: () => new Date(2026, 2, 4, 9) }).start();
+  expect(greetPrompt()).toContain("2日前");
+});
+
+test("the summary keeps the learner's mood and plans, and knows today's date for them", async () => {
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["やあ！", "がんばって！", "またね！", "SUMMARY"]), model: "x", sessionDir: tmp(), now: () => new Date(2026, 2, 1, 21) });
+  await e.start();
+  await e.say("明日、試験がある。");
+  await e.end();
+  const prompt = requests.find((r) => r.messages[0]?.content.startsWith("Summarize"))!.messages[0].content;
+  expect(prompt).toMatch(/mood/);
+  expect(prompt).toMatch(/plans.*date/);
+  expect(prompt).toContain("Today is 2026-03-01");
 });
