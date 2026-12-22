@@ -1149,19 +1149,23 @@ async function reactingTalk(
   const voice = await fakeVoice((text) => (broken.includes(text) ? undefined : text));
   const whisper = await fakeWhisper(recognized);
   const heard: string[] = [];
+  const sounds: [string, string | undefined][] = []; // every sound of the talk with its mood
   const e = new TurnEngine({
     ollamaUrl: await fakeOllama(["こんにちは！", ...replies]),
     model: "x",
     voice: { url: voice.url, name: "コハク" },
     whisperUrl: whisper.url,
-    onAudio: (w) => heard.push(Buffer.from(w).toString()),
+    onAudio: (w, mood) => {
+      heard.push(Buffer.from(w).toString());
+      sounds.push([Buffer.from(w).toString(), mood]);
+    },
     ...opts,
   });
   await e.warmUp();
   await e.start();
   const greeting = heard.splice(0);
   const close = () => (e.cancelSilence(), voice.close(), whisper.close());
-  return { e, greeting, heard, close, hear: () => e.hear(new Float32Array(1600)) };
+  return { e, greeting, heard, sounds, close, hear: () => e.hear(new Float32Array(1600)) };
 }
 
 test("a spoken line brings one reaction at once, before the reply audio", async () => {
@@ -1656,6 +1660,27 @@ test("each reply has its own mood, and the model sees its earlier marks, so it k
   const last = requests.filter((r) => r.stream).at(-1)!;
   expect(last.messages.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual(["[happy] やあ。", "[sad] そうか。", "うん。"]);
   expect(last.messages[0].content).toContain("[teasing]");
+});
+
+test("each reply sound comes with the mood of its own reply, the first one while the model still writes; a reaction has no mood", async () => {
+  let model: ServerResponse | undefined;
+  const { e, close, hear, sounds } = await reactingTalk(["[sad] そうか。", (res) => (model = res)]);
+  await e.say("あ");
+  const turn = hear();
+  await vi.waitFor(() => expect(model).toBeDefined());
+  model!.write(streamed("[happy] いいね。"));
+  await vi.waitFor(() => expect(sounds).toHaveLength(4));
+  expect(e.transcript.at(-1)!.role).toBe("user"); // the partner line with its mood is not there yet
+  model!.end(streamed("どこ？") + DONE);
+  await turn;
+  close();
+  expect(sounds).toEqual([
+    ["こんにちは！", undefined],
+    ["そうか。", "sad"],
+    [expect.stringMatching(/^(うん|うんうん|へえ)$/), undefined],
+    ["いいね。", "happy"],
+    ["どこ？", "happy"],
+  ]);
 });
 
 test("the session summary call gets no mood marks", async () => {

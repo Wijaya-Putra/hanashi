@@ -3,7 +3,9 @@ import { MicVAD } from '@ricky0123/vad-web'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line, SessionState } from '../main/engine'
+import type { Avatar } from '../main/avatar'
 import { CONFIRM_SESSIONS, type Fact, type PartnerFact } from '../main/fact'
+import type { Mood } from '../main/mood'
 import { createMicGate } from './micGate'
 import { createMicSwitch } from './micSwitch'
 import { PartnerPanel, type PartnerState } from './PartnerPanel'
@@ -48,7 +50,9 @@ const api = (window as unknown as {
     partnerName(): Promise<string>
     onPartnerName(cb: (name: string) => void): void
     onTranscript(cb: (t: Line[]) => void): void
-    onAudio(cb: (wav: Uint8Array) => void): void
+    onAudio(cb: (wav: Uint8Array, mood?: Mood) => void): void
+    avatar(): Promise<Avatar>
+    onAvatar(cb: (avatar: Avatar) => void): void
     facts(): Promise<Fact[]>
     editFact(id: string, to: string): Promise<void>
     deleteFact(id: string): Promise<void>
@@ -64,12 +68,13 @@ const api = (window as unknown as {
 let queue: Promise<unknown> = Promise.resolve()
 let stops = 0 // a sound from before the last stop does not play
 let stopSound = () => {}
-let showSpeaking = (_: boolean) => {} // the window sets these two
+let showSpeaking = (_: boolean) => {} // the window sets these three
+let showMood = (_?: Mood) => {}
 let showMic = (_open: boolean, _error?: unknown) => {}
 const micGate = createMicGate()
 const micSwitch = createMicSwitch((open, error) => showMic(open, error))
-// The result resolves when this sound has ended or is dropped.
-function enqueue(wav: Uint8Array) {
+// onPlay: this sound starts to play. The result resolves when it has ended or is dropped.
+function enqueue(wav: Uint8Array, onPlay?: () => void) {
   const ended = micGate.sound()
   const mine = stops
   return (queue = queue.then(
@@ -79,15 +84,21 @@ function enqueue(wav: Uint8Array) {
         const a = new Audio(URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' })))
         stopSound = () => (a.pause(), done())
         a.onended = a.onerror = () => done()
+        onPlay?.()
         a.play().catch(() => done())
       }).then(ended),
   ))
 }
 // A sound of the talk shows as Speaking in the partner panel. A voice preview does not.
 let partnerSounds = 0
-function speak(wav: Uint8Array) {
+// The mood belongs to the sound that plays, not to the newest line: sounds wait in line, and the line comes after its first sound.
+function speak(wav: Uint8Array, mood?: Mood) {
   if (partnerSounds++ === 0) showSpeaking(true)
-  void enqueue(wav).then(() => --partnerSounds === 0 && showSpeaking(false))
+  void enqueue(wav, () => showMood(mood)).then(() => {
+    if (--partnerSounds > 0) return
+    showSpeaking(false)
+    showMood(undefined)
+  })
 }
 function stopAudio() {
   stops++
@@ -284,6 +295,8 @@ function App() {
   const [micError, setMicError] = useState('')
   const [muted, setMuted] = useState(false)
   const [speaking, setSpeaking] = useState(false) // a partner sound plays
+  const [mood, setMood] = useState<Mood>() // of the partner sound that plays
+  const [avatar, setAvatar] = useState<Avatar>()
   const [ready, setReady] = useState(false) // the services answer
   const [voice, setVoice] = useState('')
   const busyRef = useRef(false) // the voice callback needs the current value, not the first render's
@@ -350,6 +363,7 @@ function App() {
       } else micSwitch.want(false)
     }
     showSpeaking = setSpeaking
+    showMood = setMood
     showMic = (open, error) => {
       setMicOpen(open)
       if (open) setMicError('')
@@ -365,6 +379,8 @@ function App() {
     api.facts().then(setFacts)
     api.onPartnerFacts(setPartnerFacts)
     api.partnerFacts().then(setPartnerFacts)
+    api.onAvatar(setAvatar)
+    api.avatar().then(setAvatar)
     api.onPartnerName(setPartner)
     api.partnerName().then(setPartner)
     api.onFacts((f, added) => {
@@ -448,7 +464,7 @@ function App() {
       : session === 'on'
         ? busy ? 'thinking' : muted ? 'muted' : 'listening'
         : undefined
-  if (screen === 'settings') return shell(<SettingsScreen play={enqueue} />)
+  if (screen === 'settings') return shell(<SettingsScreen play={(wav) => enqueue(wav)} />)
   if (screen === 'memory') return shell(<Memory facts={facts} partnerFacts={partnerFacts} newFactIds={newFactIds} />)
 
   return shell(
@@ -466,7 +482,7 @@ function App() {
         )}
       </header>
       <div className="flex min-h-0 flex-1">
-      <PartnerPanel state={partnerState} name={partner} voice={voice} micOpen={micOpen} />
+      <PartnerPanel state={partnerState} mood={mood} avatar={avatar} name={partner} voice={voice} micOpen={micOpen} />
       <div className="min-w-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
         <div className="@container mx-auto flex max-w-[780px] flex-col gap-[18px]">
         {lines.map((l, i) => {

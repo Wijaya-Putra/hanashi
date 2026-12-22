@@ -1,8 +1,11 @@
+import { useState } from 'react'
 import { Ear, MicOff } from 'lucide-react'
+import { fittingImages, type Avatar, type PartnerState } from '../main/avatar'
+import type { Mood } from '../main/mood'
 
-export type PartnerState = 'listening' | 'thinking' | 'speaking' | 'muted' | 'waking'
+export type { PartnerState }
 
-const STATES: Record<PartnerState, { label: string; name: string; color: string }> = {
+export const STATES: Record<PartnerState, { label: string; name: string; color: string }> = {
   listening: { label: 'Listening', name: 'Listening', color: 'text-primary' },
   thinking: { label: 'Thinking…', name: 'Thinking', color: 'text-muted-foreground' },
   speaking: { label: 'Speaking', name: 'Speaking', color: 'text-red' },
@@ -30,14 +33,36 @@ function Placeholder({ state }: { state?: PartnerState }) {
   )
 }
 
-// No state: no session runs. micOpen: the ring pulses only while the microphone hears the learner.
-export function PartnerPanel({ state, name, voice, micOpen }: { state?: PartnerState; name: string; voice: string; micOpen: boolean }) {
+// All images load at once and stay, so a change of state or mood shows at once. An image that cannot load counts as missing.
+function Images({ images, state, mood }: { images: Avatar['avatarImages']; state?: PartnerState; mood?: Mood }) {
+  const [broken, setBroken] = useState<string[]>([])
+  const shown = fittingImages(images, state, mood).find((name) => !broken.includes(name))
+  return (
+    <>
+      {[...new Set(Object.values(images))].map((name) => (
+        <img
+          key={name}
+          src={`avatar://images/${name}`}
+          alt={state ? `Partner, ${STATES[state].name}` : 'Partner'}
+          draggable={false}
+          onError={() => setBroken((b) => [...b, name])}
+          className={`absolute inset-0 size-full rounded-[28px] object-cover ${name === shown ? '' : 'invisible'}`}
+        />
+      ))}
+      {!shown && <Placeholder state={state} />}
+    </>
+  )
+}
+
+// No state: no session runs. mood: of the sound that plays now. micOpen: the ring pulses only while the microphone hears the learner.
+type PartnerPanelProps = { state?: PartnerState; mood?: Mood; avatar?: Avatar; name: string; voice: string; micOpen: boolean }
+export function PartnerPanel({ state, mood, avatar, name, voice, micOpen }: PartnerPanelProps) {
   return (
     <section aria-label="Partner" className="flex w-[260px] flex-none flex-col items-center justify-center gap-2 overflow-y-auto border-r border-line bg-panel">
       <div className="flex w-full max-w-[280px] flex-col items-center gap-3 p-4">
         <div className="relative size-[200px]">
           {state === 'listening' && micOpen && <div className="partner-ring absolute -inset-1.5 rounded-[34px] border-2 border-primary" />}
-          <Placeholder state={state} />
+          {avatar?.avatar === 'images' ? <Images images={avatar.avatarImages} state={state} mood={mood} /> : <Placeholder state={state} />}
           {state === 'muted' && (
             <div className="absolute -right-1.5 -bottom-1.5 flex size-10 items-center justify-center rounded-full border-3 border-paper bg-ink text-white">
               <MicOff aria-hidden="true" className="size-[18px]" />

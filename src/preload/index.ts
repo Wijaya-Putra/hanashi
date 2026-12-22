@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld('hanashi', {
   furigana: (i: number) => ipcRenderer.invoke('furigana', i),
   settings: () => ipcRenderer.invoke('settings'),
   saveSettings: (changes: unknown) => ipcRenderer.invoke('saveSettings', changes),
+  avatar: () => ipcRenderer.invoke('avatar'),
+  onAvatar: (cb: (avatar: unknown) => void) => ipcRenderer.on('avatar', (_e, a) => cb(a)),
+  setAvatarImage: (slot: string, bytes?: Uint8Array) => ipcRenderer.invoke('setAvatarImage', slot, bytes),
   voices: () => ipcRenderer.invoke('voices'),
   previewVoice: (name: string) => ipcRenderer.invoke('previewVoice', name),
   models: () => ipcRenderer.invoke('models'),
@@ -31,5 +34,5 @@ contextBridge.exposeInMainWorld('hanashi', {
   onTranscript: (cb: (t: unknown) => void) => ipcRenderer.on('transcript', (_e, t) => cb(t)),
   onSession: (cb: (state: unknown) => void) => ipcRenderer.on('session', (_e, s) => cb(s)),
   onStopAudio: (cb: () => void) => ipcRenderer.on('stopAudio', () => cb()),
-  onAudio: (cb: (wav: Uint8Array) => void) => ipcRenderer.on('audio', (_e, w) => cb(w)),
+  onAudio: (cb: (wav: Uint8Array, mood: unknown) => void) => ipcRenderer.on('audio', (_e, w, m) => cb(w, m)),
 })
