@@ -160,6 +160,7 @@ try {
     servicesUp: servicesUp - launch,
     reactionsReady: (await warm) - launch,
     greetingAudio: audio[0]?.t - launch, // the greeting is the first audio: reactions play only after a spoken line
+    errors: engine.transcript.filter((l) => l.role === 'error').map((l) => l.text), // without a greeting, the first line loads the model
   }
   await idle()
 
@@ -217,7 +218,7 @@ try {
   row('hear() to the reply', stats.replyAudio)
   row(`End of speech to the reaction (+${WAIT} ms)`, stats.reaction, WAIT)
   row(`End of speech to the reply (+${WAIT} ms)`, stats.replyAudio, WAIT)
-  console.log(`Cold launch: services up ${s(cold.servicesUp)}, reactions ready ${s(cold.reactionsReady)}, greeting audio ${s(cold.greetingAudio)}`)
+  console.log(`Cold launch: services up ${s(cold.servicesUp)}, reactions ready ${s(cold.reactionsReady)}, greeting audio ${cold.greetingAudio ? s(cold.greetingAudio) : 'none'} ${cold.errors.join(' ')}`)
   console.log(`First spoken line: reaction ${s(turns[0].reaction + WAIT)}, reply ${s(turns[0].replyAudio + WAIT)} (with the wait)`)
   console.log(`Graphics memory: peak ${peak} MiB in total, ${baseline} MiB from other programs before the launch, limit 7168 MiB`)
   console.log(`Free RAM: ${freeBefore} MiB before the launch, ${freeMin} MiB at the lowest point`)
