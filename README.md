@@ -20,7 +20,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 
 ## Requirements
 
-Built and tested on Windows 11 with an RTX 4060 (8 GB VRAM) and 12 GB RAM. Use headphones: the app has no echo cancellation.
+Built and tested on Windows 11 with an RTX 4060 (8 GB VRAM) and 12 GB RAM. Use headphones: the app has no echo cancellation. The microphone is off while the partner speaks, so the partner does not answer itself.
 
 | Part | What | Install |
 |---|---|---|
