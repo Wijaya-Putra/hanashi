@@ -8,7 +8,7 @@
 
 **New fact**: A fact learned since the learner last opened Memory. After a restart, no fact is new.
 
-**Reaction**: A short neutral sound the partner makes right after the learner speaks, before the reply. It is only a sound: it is never a line of the talk.
+**Reaction**: A short neutral sound the partner makes right after the learner speaks, before the reply. It is only a sound: it is never a line of the talk. The reply after it does not open with the same word.
 
 **Draft card**: The correction under one learner line. It shows the error type, the fixed sentence and a one-line note, or that the line is natural.
 
