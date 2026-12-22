@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, protocol, shell } from 'electron'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Avatar, AvatarImages, AvatarSlot } from './avatar'
 import { addImage, deleteImages, serveAvatar } from './avatarFiles'
@@ -19,12 +20,14 @@ const settingsFile = () => join(app.getPath('userData'), 'settings.json')
 
 // Services the app starts when they are down. Paths are the per-user install folders.
 const programs = join(process.env.LOCALAPPDATA ?? '', 'Programs')
+// Ollama may live on D: to save space on C:; otherwise use its default install folder.
+const ollamaExe = ['D:\\Ollama\\ollama.exe', join(programs, 'Ollama', 'ollama.exe')].find(existsSync) ?? 'ollama'
 const aivisDir = join(programs, 'AivisSpeech', 'AivisSpeech', 'AivisSpeech-Engine')
 // shortcut: whisper.cpp runs from the milestone 1 bench folder (dev only); move it when the app is packaged.
 const whisperDir = join(app.getAppPath(), 'bench', 'bin', 'whispercpp', 'Release')
 const whisperModel = join(app.getAppPath(), 'bench', 'models', 'ggml-large-v3-turbo-q8_0.bin')
 const SERVICES: Service[] = [
-  { name: 'Ollama', url: 'http://127.0.0.1:11434', cmd: join(programs, 'Ollama', 'ollama.exe'), args: ['serve'] },
+  { name: 'Ollama', url: 'http://127.0.0.1:11434', cmd: ollamaExe, args: ['serve'] },
   { name: 'AivisSpeech', url: 'http://127.0.0.1:10101', cmd: join(aivisDir, 'run.exe'), cwd: aivisDir },
   {
     name: 'whisper.cpp',
