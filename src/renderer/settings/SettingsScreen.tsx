@@ -3,6 +3,8 @@ import { CircleAlert } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { api, reason, type Settings } from './api'
 import { AvatarSection } from './AvatarSection'
+import { ConversationSection } from './ConversationSection'
+import { ModelsSection } from './ModelsSection'
 import { PersonalitySection } from './PersonalitySection'
 import { VoiceSection } from './VoiceSection'
 
@@ -44,6 +46,8 @@ export function SettingsScreen({ play }: { play: (wav: Uint8Array) => Promise<un
               onImages={(avatarImages) => setSettings((s) => s && { ...s, avatarImages })}
             />
             <VoiceSection value={settings.voice} save={save} play={play} />
+            <ConversationSection settings={settings} save={save} />
+            <ModelsSection value={settings.model} save={save} />
           </>
         )}
       </div>

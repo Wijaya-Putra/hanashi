@@ -1987,3 +1987,62 @@ test("the summary keeps the learner's mood and plans, and knows today's date for
   expect(prompt).toMatch(/plans.*date/);
   expect(prompt).toContain("Today is 2026-03-01");
 });
+
+test("a new model applies at the next session start; the old one unloads before the new one loads", async () => {
+  let model = "old";
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["こんにちは！", "いいね。", "またね！", "やあ！", "Hello!"]),
+    model: () => model,
+  });
+  await e.start();
+  model = "new";
+  await e.say("元気です。");
+  await vi.waitFor(() => expect(e.transcript[1].card).toBeDefined());
+  await e.end();
+  expect(new Set(requests.splice(0).map((r) => r.model))).toEqual(new Set(["old"]));
+  await e.start();
+  await e.translate(0);
+  await e.close();
+  expect(requests.map((r) => [r.model, r.keep_alive])).toEqual([["old", 0], ["new", "1h"], ["new", "1h"], ["new", 0]]);
+});
+
+test("a new check-in time applies at the next session start, not during a session", async () => {
+  let ms = 60_000;
+  const e = new TurnEngine({ ollamaUrl: await fakeOllama(["こんにちは！", "いいね。", "またね！", "やあ！", "まだいる？", "ねこは元気？"]), model: "x", silenceMs: () => ms });
+  await e.start();
+  ms = 50;
+  await e.say("元気です。");
+  await new Promise((r) => setTimeout(r, 200));
+  expect(e.transcript).toHaveLength(3);
+  await e.end();
+  await e.start();
+  await vi.waitFor(() => expect(e.transcript.map((l) => l.text)).toEqual(["やあ！", "まだいる？", "ねこは元気？"]));
+});
+
+test("a model that is gone shows at session start which model is missing and what to do", async () => {
+  server = createServer((req, res) => {
+    req.resume().on("end", () => {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: "model 'qwen3.5:4b' not found" }));
+    });
+  });
+  await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+  const e = new TurnEngine({ ollamaUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, model: "qwen3.5:4b" });
+  await e.start();
+  expect(e.transcript).toEqual([
+    { role: "error", text: 'Ollama: the model "qwen3.5:4b" is not installed. Choose another model in Settings, then start a new session.' },
+  ]);
+});
+
+test("the model list has every model installed in Ollama, and fails when Ollama is down", async () => {
+  const paths: string[] = [];
+  server = createServer((req, res) => {
+    paths.push(`${req.method} ${req.url}`);
+    res.end(JSON.stringify({ models: [{ name: "gemma4:e4b", size: 1 }, { name: "qwen3.5:4b", size: 2 }] }));
+  });
+  await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+  const e = new TurnEngine({ ollamaUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, model: "x" });
+  expect(await e.models()).toEqual(["gemma4:e4b", "qwen3.5:4b"]);
+  expect(paths).toEqual(["GET /api/tags"]);
+  await expect(new TurnEngine({ ollamaUrl: "http://127.0.0.1:1", model: "x" }).models()).rejects.toThrow();
+});

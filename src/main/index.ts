@@ -1,11 +1,11 @@
-import { app, BrowserWindow, ipcMain, protocol } from 'electron'
+import { app, BrowserWindow, ipcMain, protocol, shell } from 'electron'
 import { join } from 'node:path'
 import type { Avatar, AvatarImages, AvatarSlot } from './avatar'
 import { addImage, deleteImages, serveAvatar } from './avatarFiles'
 import { TurnEngine } from './engine'
 import type { Settings } from './settings'
 import { loadSettings, saveSettings } from './settingsFile'
-import { startService, stopService, Service } from './services'
+import { serviceStatus, startService, stopService, Service } from './services'
 import type { ChildProcess } from 'node:child_process'
 
 app.disableHardwareAcceleration() // saves VRAM for the models
@@ -13,7 +13,7 @@ app.disableHardwareAcceleration() // saves VRAM for the models
 // The window reads the avatar files through this scheme. Electron allows this call only once, before the app is ready: add other schemes to this list.
 protocol.registerSchemesAsPrivileged([{ scheme: 'avatar', privileges: { standard: true, secure: true } }])
 
-// Setting file: <userData>/settings.json, read at launch; "personality", "voice" and the avatar are read again at each session start. "voice" is an AivisSpeech speaker name.
+// Setting file: <userData>/settings.json, read again at each session start, so a change applies from the next session ("furiganaOnStart": from the next launch). "voice" is an AivisSpeech speaker name.
 // "pushToTalk" is an optional key code (for example "F2"); empty means voice detection alone ends a turn.
 const settingsFile = () => join(app.getPath('userData'), 'settings.json')
 
@@ -61,9 +61,9 @@ app.whenReady().then(() => {
     webPreferences: { preload: join(__dirname, '../preload/index.js') },
   })
   protocol.handle('avatar', (request) => serveAvatar(avatarDir(), request))
-  const settings = loadSettings(settingsFile())
+  const settings = () => loadSettings(settingsFile())
   const readAvatar = (): Avatar => {
-    const { avatar, avatarImages } = loadSettings(settingsFile())
+    const { avatar, avatarImages } = settings()
     return { avatar, avatarImages }
   }
   let avatar = readAvatar() // what the partner panel shows; a change applies at the next session start
@@ -71,11 +71,11 @@ app.whenReady().then(() => {
   const send = (channel: string, ...args: unknown[]) => void (win.isDestroyed() || win.webContents.send(channel, ...args))
   const engine = new TurnEngine({
     ollamaUrl: 'http://127.0.0.1:11434',
-    model: 'gemma4:e4b',
-    voice: () => ({ url: 'http://127.0.0.1:10101', name: loadSettings(settingsFile()).voice }),
+    model: () => settings().model,
+    voice: () => ({ url: 'http://127.0.0.1:10101', name: settings().voice }),
     whisperUrl: 'http://127.0.0.1:8080',
-    silenceMs: settings.checkInMs,
-    personality: () => loadSettings(settingsFile()).personality,
+    silenceMs: () => settings().checkInMs,
+    personality: () => settings().personality,
     onPartnerName: (name) => send('partnerName', name),
     onChange: (t) => send('transcript', t),
     onAudio: (wav, mood) => send('audio', wav, mood),
@@ -117,12 +117,12 @@ app.whenReady().then(() => {
   ipcMain.handle('cancelSilence', () => engine.cancelSilence())
   ipcMain.handle('translate', (_e, i: number) => engine.translate(i))
   ipcMain.handle('furigana', (_e, i: number) => engine.furigana(i))
-  ipcMain.handle('settings', () => loadSettings(settingsFile()))
+  ipcMain.handle('settings', settings)
   ipcMain.handle('saveSettings', (_e, changes: Partial<Settings>) => saveSettings(settingsFile(), changes))
   ipcMain.handle('avatar', () => avatar)
   // Copies the image, or removes it when there are no bytes. Returns all images of the settings.
   ipcMain.handle('setAvatarImage', (_e, slot: AvatarSlot, bytes?: Uint8Array) => {
-    const avatarImages: AvatarImages = { ...loadSettings(settingsFile()).avatarImages }
+    const avatarImages: AvatarImages = { ...settings().avatarImages }
     const old = avatarImages[slot]
     delete avatarImages[slot]
     if (bytes) avatarImages[slot] = addImage(avatarDir(), slot, bytes)
@@ -132,6 +132,12 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('voices', () => engine.voices())
   ipcMain.handle('previewVoice', (_e, name: string) => engine.previewVoice(name))
+  ipcMain.handle('models', () => engine.models())
+  ipcMain.handle('whisperStatus', () => serviceStatus(SERVICES.find((s) => s.name === 'whisper.cpp')!, [whisperModel]))
+  ipcMain.handle('openDataFolder', async () => {
+    const error = await shell.openPath(app.getPath('userData'))
+    if (error) throw new Error(error)
+  })
   ipcMain.handle('partnerName', () => engine.partnerName)
   ipcMain.handle('facts', () => engine.facts)
   ipcMain.handle('editFact', (_e, id: string, to: string) => engine.editFact(id, to))
