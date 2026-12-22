@@ -8,6 +8,7 @@ The full spec is issue #1. Personal, non-commercial use only.
 
 ## Features
 
+- **Start session** and **End session** buttons. Nothing listens and nothing speaks before you press Start. At End, the partner says a short goodbye, then the app saves the summary and learns new facts. You can start a new session without a restart. If you close the app during a session, it saves the same things.
 - The partner speaks first and talks like a friend: always in casual speech, with a question only when it is curious. After two short answers from you, it moves to a new topic. You can speak politely or casually.
 - Voice detection ends your turn when you stop speaking. A push-to-talk key is optional. You can also type.
 - The partner makes a short sound such as うん right after you speak, then replies. Measured on the test laptop with other programs closed (medians): the sound comes 1.3 seconds after you stop, and the reply after 2.5 seconds. With other programs open and little free RAM, the reply took 3.1 to 7.4 seconds. See [bench/README.md](bench/README.md#reply-time-issue-43).
@@ -45,7 +46,9 @@ npm install
 npm run dev
 ```
 
-The app starts Ollama, AivisSpeech, and whisper-server when they are down. It stops them again when you close the window, and it unloads the model to free the graphics memory. If a service does not start, the transcript shows an error line. The partner's greeting is slow, because the services start and Ollama loads the model first: in the measured runs it came 31 to 91 seconds after launch, and once after almost 5 minutes when the laptop had very little free RAM.
+Press **Start session** to talk. You can press it at once: the session starts when the services are ready.
+
+The app starts Ollama, AivisSpeech, and whisper-server at launch when they are down. It stops them again when you close the window, and it unloads the model to free the graphics memory. If a service does not start, the transcript shows an error line. The partner's greeting is slow, because the services start and Ollama loads the model first: in the measured runs it came 31 to 91 seconds after launch, and once after almost 5 minutes when the laptop had very little free RAM.
 
 If Ollama gives an error, close Chrome and other programs that use the graphics card, then try again.
 

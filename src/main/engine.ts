@@ -8,6 +8,8 @@ import { loadProfile, saveProfile } from './profile'
 export type Card = { fixed: string; note: string; tag: string }
 export type Ruby = { text: string; reading: string }[]
 export type Line = { role: 'partner' | 'user' | 'error'; text: string; card?: Card; translation?: string; ruby?: Ruby; mood?: Mood } // a partner line without a mood is normal
+// "ending": the goodbye and the save run. Only "on" takes lines from the learner.
+export type SessionState = 'off' | 'on' | 'ending'
 export type Message = { role: string; content: string } // one message to the model
 
 class VoiceNotFound extends Error {}
@@ -24,6 +26,9 @@ type Opts = {
   whisperUrl?: string
   onChange?: (transcript: Line[]) => void // transcript changed: show it now
   onAudio?: (wav: Uint8Array) => void // one WAV per sentence, in order; a reaction is a WAV of its own, right before the reply
+  onStopAudio?: () => void // End during a reply: stop the sound now and drop the audio that waits
+  onSession?: (state: SessionState) => void
+  now?: () => Date // the current time (default: the real clock)
   silenceMs?: number // silence after the partner stops talking that brings a check-in, and then a new topic (default 20000)
   sessionDir?: string // one JSON file per session goes here; no folder means nothing is saved
   profileFile?: string // remembered facts about the user; no file means no memory
@@ -43,6 +48,7 @@ const SYSTEM = [
   '会話を自分から終わらせないでください。絵文字とマークダウンは使わないでください。',
 ].join('')
 const GREET = 'まず、短いあいさつと、やさしい質問を一つだけしてください。'
+const GOODBYE = '（相手は今日の会話を終わります。短い別れのあいさつを一つだけ言ってください。質問はしないでください。）'
 const CHECK_IN =
   '（相手はしばらく何も言っていません。友だちのように、まだいるか一言で確かめて、手伝うか、別の話にするか聞いてください。例:「まだいる？難しかった？別の話にする？」前の質問は、くり返さない、言い換えない。）'
 const NEW_TOPIC =
@@ -93,6 +99,12 @@ const RUBY_FORMAT = {
 // Headless turn engine. Text in, transcript out. Model service errors become transcript lines.
 export class TurnEngine {
   transcript: Line[] = []
+  session: SessionState = 'off'
+  private ended = 0 // lines of the last session; a new session drops them, and keeps the errors after them
+  private ending?: Promise<void> // End: the goodbye and the work after it
+  private finishing?: Promise<void> // the end-session work that runs now
+  private closing = false // the app closes: no new session
+  private replyCall = new AbortController() // End aborts it: the reply in progress and the replies in line stop
   private pending: Line[] = [] // user lines that wait for a card
   private cardCall?: AbortController
   private silence?: NodeJS.Timeout
@@ -106,6 +118,7 @@ export class TurnEngine {
   private extracted = 0 // user lines before this transcript index are extracted
   private extractDue = false
   private extractCall?: AbortController
+  private summaryCall?: AbortController
   private personality = ''
   private pastSummaries: string[] = [] // the last 3 earlier sessions, oldest first
   private replying: Promise<void> = Promise.resolve() // the last reply in line: one reply at a time
@@ -131,29 +144,72 @@ export class TurnEngine {
         this.o = { ...this.o, mistakeBank: undefined }
       }
     }
-    if (o.sessionDir) {
-      mkdirSync(o.sessionDir, { recursive: true })
+    if (o.sessionDir) mkdirSync(o.sessionDir, { recursive: true })
+  }
+
+  // Start button: a fresh transcript and session file, then the greeting.
+  async start() {
+    if (this.session !== 'off' || this.closing) return
+    this.cardCall?.abort()
+    this.cardCall = undefined
+    this.transcript = this.transcript.slice(this.ended)
+    this.pending = []
+    this.summary = ''
+    this.summarized = this.extracted = 0
+    this.extractDue = false
+    this.replyCall = new AbortController()
+    if (this.o.sessionDir) {
+      const dir = this.o.sessionDir
       // File names are ISO times, so name order is time order.
-      this.pastSummaries = readdirSync(o.sessionDir)
+      this.pastSummaries = readdirSync(dir)
         .filter((f) => f.endsWith('.json'))
         .sort()
         .map((f) => {
           try {
-            return (JSON.parse(readFileSync(join(o.sessionDir!, f), 'utf-8')) as { summary?: string }).summary ?? ''
+            return (JSON.parse(readFileSync(join(dir, f), 'utf-8')) as { summary?: string }).summary ?? ''
           } catch {
             return '' // a broken session file does not stop the app
           }
         })
         .filter(Boolean)
         .slice(-3)
-      this.file = join(o.sessionDir, `${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+      this.file = join(dir, `${(this.o.now?.() ?? new Date()).toISOString().replace(/[:.]/g, '-')}.json`)
     }
-  }
-
-  start() {
     this.personality = this.o.personality?.() ?? ''
     this.o.onPartnerName?.(this.partnerName)
-    return this.priority({ role: 'user', content: GREET })
+    if (this.ended) this.o.onChange?.([...this.transcript])
+    this.ended = 0
+    this.setSession('on')
+    await this.priority({ role: 'user', content: GREET })
+  }
+
+  // End button: the reply in progress stops, one goodbye, then the same work as app close.
+  end(limitMs = 60_000) {
+    if (this.session !== 'on') return this.ending ?? Promise.resolve()
+    this.stopTalk()
+    this.replyCall = new AbortController()
+    return (this.ending = (async () => {
+      await this.priority({ role: 'user', content: GOODBYE })
+      if (!this.closing) await this.finish(limitMs)
+      this.ending = undefined
+      if (this.closing) return // close() does the work
+      this.ended = this.transcript.length
+      this.setSession('off')
+      void this.correct() // the cards that the end-session work stopped
+    })())
+  }
+
+  private setSession(state: SessionState) {
+    this.session = state
+    this.o.onSession?.(state)
+  }
+
+  private stopTalk() {
+    this.setSession('ending')
+    this.cancelSilence()
+    this.replyCall.abort()
+    this.voiceEnd = 0
+    this.o.onStopAudio?.()
   }
 
   // From "Name: ハル", "名前：ハル" or "name is Haru" in the personality. No such text: "Partner".
@@ -163,6 +219,7 @@ export class TurnEngine {
 
   // A spoken line brings a reaction before its reply; a typed line does not.
   async say(text: string, spoken = false) {
+    if (this.session !== 'on') return
     this.cancelSilence()
     const line: Line = { role: 'user', text }
     // A session counts for fact confirmation only when the user talks: at the first user line, every fact is one session older.
@@ -172,7 +229,7 @@ export class TurnEngine {
     const turns = this.transcript.filter((l) => l.role === 'user').length
     if (turns % EXTRACT_EVERY === 0) this.extractDue = true
     await this.priority(undefined, spoken)
-    if (turns % SUMMARY_EVERY === 0) void this.summarize()
+    if (turns % SUMMARY_EVERY === 0 && this.session === 'on') void this.summarize()
   }
 
   // A reply goes first. Ollama runs one request at a time, so running idle calls stop and run again after the reply.
@@ -184,27 +241,29 @@ export class TurnEngine {
     this.extractCall?.abort()
     this.idle.abort()
     this.idle = new AbortController()
+    const { signal } = this.replyCall
     const r = (this.replying = this.replying.then(() => {
+      if (signal.aborted) return
       const reaction = spoken ? this.react() : undefined
-      return this.reply(extra, reaction)
+      return this.reply(signal, extra, reaction)
     }))
     await r
     if (this.replying !== r) return // a newer reply in line starts the idle work after it
+    if (this.session !== 'on') return // the end-session work goes first
     // Extraction runs in idle time: after the reply and after all waiting cards.
     void this.correct().then(() => {
-      if (this.extractDue && !this.pending.length) void this.extract()
+      if (this.session === 'on' && this.extractDue && !this.pending.length) void this.extract()
     })
   }
 
-  // App close: keep the facts and a summary of the lines since the last extraction and summary.
-  // A running card call stops: the close work goes first under the time limit.
+  // App close: the same work as End, but no goodbye, because the window is gone.
   // Then the model unloads, also when Ollama runs as its own program that the app does not stop.
   async close(limitMs = 15_000) {
-    this.cancelSilence()
-    this.cardCall?.abort()
-    this.cardCall = undefined
-    const rest = this.file && this.transcript.slice(this.summarized).some((l) => l.role === 'user')
-    await Promise.race([Promise.all([this.extract(), rest && this.summarize()]), new Promise((r) => setTimeout(r, limitMs))])
+    if (this.session === 'on') this.stopTalk()
+    const running = this.finishing // End already does the work
+    this.closing = true
+    if (!running) this.replyCall.abort() // a goodbye that nobody can hear
+    await Promise.race([running ?? this.finish(limitMs), new Promise((r) => setTimeout(r, limitMs))])
     this.closed.abort() // a late call would load the model again
     try {
       const body = JSON.stringify({ model: this.o.model, messages: [], keep_alive: 0 })
@@ -212,6 +271,26 @@ export class TurnEngine {
     } catch {
       // Ollama is down or busy: the model unloads by itself after its keep-loaded time.
     }
+  }
+
+  // The end-session work: keep the facts and a summary of the lines since the last extraction and summary.
+  // A running card call stops: this work goes first under the time limit.
+  private finish(limitMs: number) {
+    return (this.finishing = (async () => {
+      this.cardCall?.abort()
+      this.cardCall = undefined
+      const work = async () => {
+        await this.replying // a stopped reply still adds its last line
+        const rest = this.file && this.transcript.slice(this.summarized).some((l) => l.role === 'user')
+        await Promise.all([this.extract(), rest && this.summarize()])
+      }
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([work(), new Promise((r) => (timer = setTimeout(r, limitMs)))])
+      clearTimeout(timer)
+      this.extractCall?.abort()
+      this.summaryCall?.abort()
+      this.finishing = undefined
+    })())
   }
 
   // Facts from the user lines since the last run go into the profile file. The next say() stops it; it runs again later.
@@ -265,10 +344,12 @@ export class TurnEngine {
   }
 
   private async summarize() {
+    this.summaryCall?.abort()
+    const ctl = (this.summaryCall = new AbortController())
     const upTo = this.transcript.length
     try {
       const prev = this.summary ? [{ role: 'user', content: this.summary }] : []
-      const summary = (await this.idleChat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history(false)])).trim()
+      const summary = (await this.idleChat([{ role: 'system', content: SUMMARIZE }, ...prev, ...this.history(false)], undefined, ctl.signal)).trim()
       if (upTo <= this.summarized) return // a summary of more lines came first
       this.summary = summary
       this.summarized = upTo
@@ -285,6 +366,8 @@ export class TurnEngine {
 
   // Speech in: 16 kHz mono samples from voice detection. The WAV stays in memory; no audio file is written.
   async hear(samples: Float32Array) {
+    if (this.session !== 'on') return
+    const talk = this.replyCall // End replaces it
     const form = new FormData()
     form.append('file', new Blob([wav(samples)], { type: 'audio/wav' }), 'speech.wav')
     form.append('language', 'ja')
@@ -298,7 +381,7 @@ export class TurnEngine {
     } catch (e) {
       return this.note(`whisper.cpp is not reachable at ${this.o.whisperUrl} (${(e as Error).message}). Start whisper-server and try again.`)
     }
-    if (!text) return
+    if (!text || talk !== this.replyCall) return // no words, or the session ended in between
     await this.say(text, true)
   }
 
@@ -415,8 +498,8 @@ export class TurnEngine {
   }
 
   // The answer in parts, as the model writes it. Ollama sends one JSON object per line; a network chunk can end anywhere, also inside a character.
-  private async *chatStream(messages: Message[]) {
-    const r = await this.request(messages, true)
+  private async *chatStream(messages: Message[], signal: AbortSignal) {
+    const r = await this.request(messages, true, undefined, signal)
     let done = false
     const read = (line: string) => {
       const part = JSON.parse(line) as { message?: { content: string }; error?: string; done?: boolean }
@@ -442,14 +525,14 @@ export class TurnEngine {
   }
 
   // An idle call: a reply stops it, and it runs again after the reply.
-  private async idleChat(messages: Message[], format?: object) {
+  private async idleChat(messages: Message[], format?: object, stop?: AbortSignal) {
     for (;;) {
       await this.replying
       const signal = this.idle.signal
       try {
-        return await this.chat(messages, format, signal)
+        return await this.chat(messages, format, stop ? AbortSignal.any([signal, stop]) : signal)
       } catch (e) {
-        if (!signal.aborted) throw e
+        if (!signal.aborted || stop?.aborted) throw e
       }
     }
   }
@@ -477,7 +560,7 @@ export class TurnEngine {
   }
 
   // The history is read when the reply starts, so a reply that waited in line sees the replies before it.
-  private async reply(extra?: Message, reaction?: string) {
+  private async reply(signal: AbortSignal, extra?: Message, reaction?: string) {
     this.cancelSilence() // a silence timer of an earlier reply must not fire during this one
     let written = ''
     const mood = new MoodReader()
@@ -485,11 +568,11 @@ export class TurnEngine {
     let failed: unknown
     let voiceQueue: Promise<number | undefined> = Promise.resolve(undefined) // sentences in line; carries the voice id
     const enqueue = (sentence: string) => {
-      voiceQueue = voiceQueue.then((id) => this.speak(sentence, mood.mood, id))
+      voiceQueue = voiceQueue.then((id) => this.speak(sentence, signal, mood.mood, id))
       voiceQueue.catch(() => {}) // handled below, after the partner line
     }
     try {
-      const answer = withoutMood(this.chatStream([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])]), mood)
+      const answer = withoutMood(this.chatStream([{ role: 'system', content: this.system() }, ...this.history(), ...(extra ? [extra] : [])], signal), mood)
       for await (const text of reaction ? withoutRepeat(answer, reaction) : answer) {
         written += text
         // One voice request per sentence, as soon as the sentence is complete.
@@ -502,10 +585,12 @@ export class TurnEngine {
     // After a failure the text so far stays: its complete sentences are already on the way to the voice.
     const text = clean(written)
     if (text || !failed) this.push({ role: 'partner', text, ...(mood.mood && { mood: mood.mood }) })
+    if (signal.aborted) return // End stopped it: no error, no voice
     if (failed) this.push({ role: 'error', text: this.ollamaError(failed) })
     try {
       await voiceQueue
     } catch (e) {
+      if (signal.aborted) return
       this.push({
         role: 'error',
         text:
@@ -514,7 +599,7 @@ export class TurnEngine {
             : `AivisSpeech voice failed at ${this.o.voice?.url} (${(e as Error).message}). Start AivisSpeech and try again.`,
       })
     }
-    if (failed) return
+    if (failed || this.session !== 'on') return
     // Silence counts from the end of the partner voice. First a check-in, then one new topic; after it the partner waits for the user.
     this.cancelSilence()
     if (extra?.content === NEW_TOPIC) return
@@ -539,27 +624,29 @@ export class TurnEngine {
     }
   }
 
-  private async voiceId(v: Voice, mood?: Mood) {
-    const speakers = (await (await fetch(`${v.url}/speakers`)).json()) as { name: string; styles: { name: string; id: number }[] }[]
+  private async voiceId(v: Voice, mood?: Mood, signal?: AbortSignal) {
+    const speakers = (await (await fetch(`${v.url}/speakers`, { signal })).json()) as { name: string; styles: { name: string; id: number }[] }[]
     const sp = speakers.find((s) => s.name === v.name)
     if (!sp) throw new VoiceNotFound(`voice "${v.name}" is not installed. Available: ${speakers.map((s) => s.name).join(', ')}`)
     return styleId(sp.styles, mood)
   }
 
-  private async synthesize(v: Voice, id: number, text: string) {
-    const q = await fetch(`${v.url}/audio_query?speaker=${id}&text=${encodeURIComponent(text)}`, { method: 'POST' })
+  private async synthesize(v: Voice, id: number, text: string, signal?: AbortSignal) {
+    const q = await fetch(`${v.url}/audio_query?speaker=${id}&text=${encodeURIComponent(text)}`, { method: 'POST', signal })
     if (!q.ok) throw new Error(`HTTP ${q.status}`)
-    const w = await fetch(`${v.url}/synthesis?speaker=${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await q.text() })
+    const w = await fetch(`${v.url}/synthesis?speaker=${id}`, { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: await q.text() })
     if (!w.ok) throw new Error(`HTTP ${w.status}`)
     return new Uint8Array(await w.arrayBuffer())
   }
 
   // Speaks one sentence. Returns the voice id for the next one.
-  private async speak(sentence: string, mood?: Mood, id?: number) {
+  private async speak(sentence: string, signal: AbortSignal, mood?: Mood, id?: number) {
     const v = this.o.voice
     if (!v) return
-    id ??= await this.voiceId(v, mood)
-    this.play(await this.synthesize(v, id, sentence))
+    id ??= await this.voiceId(v, mood, signal)
+    const audio = await this.synthesize(v, id, sentence, signal)
+    signal.throwIfAborted() // End came in between: this sentence must not play
+    this.play(audio)
     return id
   }
 
