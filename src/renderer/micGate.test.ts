@@ -55,3 +55,37 @@ test('a microphone opened while a sound plays starts off', () => {
   vi.advanceTimersByTime(300)
   expect(track.enabled).toBe(true)
 })
+
+test('mute turns the microphone off at once, and it stays off when a sound ends', () => {
+  const gate = createMicGate(300)
+  const track = { enabled: true }
+  gate.attach(track)
+  gate.mute(true)
+  expect(track.enabled).toBe(false)
+  gate.sound()()
+  vi.advanceTimersByTime(300)
+  expect(track.enabled).toBe(false)
+  gate.mute(false)
+  expect(track.enabled).toBe(true)
+})
+
+test('unmute while a sound plays waits for the end of the sound', () => {
+  const gate = createMicGate(300)
+  const track = { enabled: true }
+  gate.attach(track)
+  const ended = gate.sound()
+  gate.mute(true)
+  gate.mute(false)
+  expect(track.enabled).toBe(false)
+  ended()
+  vi.advanceTimersByTime(300)
+  expect(track.enabled).toBe(true)
+})
+
+test('a microphone that opens while muted starts off', () => {
+  const gate = createMicGate(300)
+  gate.mute(true)
+  const track = { enabled: true }
+  gate.attach(track)
+  expect(track.enabled).toBe(false)
+})

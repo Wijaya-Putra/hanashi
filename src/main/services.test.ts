@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { AddressInfo } from 'node:net'
 import { expect, test } from 'vitest'
-import { startService, stopService } from './services'
+import { serviceStatus, startService, stopService } from './services'
 
 async function freePort() {
   const s = createServer()
@@ -46,4 +46,14 @@ test('a missing program gives a clear error', async () => {
 test('a service that never answers times out with a clear error', async () => {
   const s = { ...fake(await freePort()), args: ['-e', 'setTimeout(()=>{},60000)'] }
   await expect(startService(s, 1000)).rejects.toThrow(/Fake.*did not answer/)
+})
+
+test('the status of a service: running, installed but down, or a file is missing', async () => {
+  const s = fake(await freePort())
+  expect(await serviceStatus(s, [process.execPath])).toBe('stopped')
+  expect(await serviceStatus(s, ['C:/no/such/model.bin'])).toBe('missing')
+  expect(await serviceStatus({ ...s, cmd: 'C:/no/such/run.exe' }, [])).toBe('missing')
+  const child = await startService(s)
+  expect(await serviceStatus(s, ['C:/no/such/model.bin'])).toBe('running') // started from another folder
+  await stopService(child)
 })
