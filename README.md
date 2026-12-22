@@ -15,6 +15,8 @@ The full spec is issue #1. Personal, non-commercial use only.
 - Each reply has a mood (normal, happy, calm, sad, teasing or sleepy). The voice uses its style nearest to the mood, or its first style when it has no such style.
 - A draft correction card under each of your lines: the fixed sentence, one English note, and a grammar tag. Polite and casual forms are both correct.
 - After 20 seconds of silence, the partner checks in once: it asks if you are still there and offers help or a new topic. After 20 more seconds it opens one new topic from its memory of you. Then it waits for you.
+- A partner panel on the Talk screen: a placeholder avatar, the partner name, and the state (Listening, Thinking, Speaking, Mic muted or Getting ready).
+- A microphone button mutes and unmutes the microphone. What you were saying when you mute is not sent. While you are muted, the partner does not check in, and you can still type. After you unmute, the whole silence time counts again. Mute stays on in the next session.
 - A furigana switch, and a translate button on each partner line.
 - Memory: about 30 facts about you, each with your source quote. A notice shows each new fact with Undo and Edit. The Memory screen lets you read, edit, and delete every fact.
 - Partner facts: about 15 things the partner said about itself, so that it does not contradict itself later. Your personality text wins when the two conflict. The Memory screen shows them under "About the partner", with edit and delete.

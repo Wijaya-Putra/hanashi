@@ -5,10 +5,12 @@ import './style.css'
 import type { Line, SessionState } from '../main/engine'
 import { CONFIRM_SESSIONS, type Fact, type PartnerFact } from '../main/fact'
 import { createMicGate } from './micGate'
+import { createMicSwitch } from './micSwitch'
+import { PartnerPanel, type PartnerState } from './PartnerPanel'
 import { leaveMemory, newFacts } from './newFacts'
 import { changedPart } from './changedPart'
 import { errorTitle } from './errorTitle'
-import { ArrowRight, Check, CircleAlert, Mic, NotebookText, Pencil, Trash2 } from 'lucide-react'
+import { ArrowRight, Check, CircleAlert, Mic, MicOff, NotebookText, Pencil, Trash2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -34,10 +36,12 @@ const api = (window as unknown as {
     onStopAudio(cb: () => void): void
     say(t: string): Promise<void>
     hear(samples: Float32Array): Promise<void>
+    ready(): Promise<void>
+    mute(on: boolean): Promise<void>
     cancelSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
-    settings(): Promise<{ pushToTalk: string; endOfTurnMs: number }>
+    settings(): Promise<{ voice: string; pushToTalk: string; endOfTurnMs: number }>
     partnerName(): Promise<string>
     onPartnerName(cb: (name: string) => void): void
     onTranscript(cb: (t: Line[]) => void): void
@@ -57,7 +61,10 @@ const api = (window as unknown as {
 let queue: Promise<unknown> = Promise.resolve()
 let stops = 0 // a sound from before the last stop does not play
 let stopSound = () => {}
-const micGate = createMicGate()
+let showSpeaking = (_: boolean) => {} // the window sets these two
+let showMic = (_open: boolean, _error?: unknown) => {}
+const micGate = createMicGate(300, (playing) => showSpeaking(playing))
+const micSwitch = createMicSwitch((open, error) => showMic(open, error))
 function enqueue(wav: Uint8Array) {
   const ended = micGate.sound()
   const mine = stops
@@ -257,7 +264,12 @@ function App() {
   const [session, setSession] = useState<SessionState>('off')
   const [starting, setStarting] = useState(false) // Start is pressed, but the services are not ready yet
   const [mic, setMic] = useState<ReactNode>()
-  const [held, setHeld] = useState(false) // push-to-talk key is down: the microphone is on
+  const [micOpen, setMicOpen] = useState(false)
+  const [micError, setMicError] = useState('')
+  const [muted, setMuted] = useState(false)
+  const [speaking, setSpeaking] = useState(false) // a partner sound plays
+  const [ready, setReady] = useState(false) // the services answer
+  const [voice, setVoice] = useState('')
   const busyRef = useRef(false) // the voice callback needs the current value, not the first render's
   const [furigana, setFurigana] = useState(false)
   const asked = useRef(new Set<number>()) // lines already sent for readings
@@ -290,7 +302,7 @@ function App() {
   useEffect(() => {
     // The microphone is open only during a session.
     let state: SessionState = 'off'
-    let listen: ((on: boolean) => void) | undefined // set when voice detection is loaded
+    let pushToTalkKey: string | undefined // set when the settings are read; empty: the microphone is open all the time
     const follow = (s: SessionState) => {
       state = s
       setSession(s)
@@ -299,8 +311,17 @@ function App() {
         asked.current.clear() // line numbers start again
         setShown(new Set())
       }
-      listen?.(s === 'on')
+      if (s !== 'on') micSwitch.want(false)
+      else if (pushToTalkKey === '') micSwitch.want(true)
     }
+    showSpeaking = setSpeaking
+    showMic = (open, error) => {
+      setMicOpen(open)
+      if (open) setMicError('')
+      if (error) setMicError((error as Error).message)
+    }
+    void api.mute(false) // a window that reloads starts with the microphone on
+    void api.ready().then(() => setReady(true))
     api.onSession(follow)
     api.onStopAudio(stopAudio)
     api.onTranscript(setLines)
@@ -316,47 +337,39 @@ function App() {
       setNewFactIds((n) => newFacts(n, f, added))
     })
     // Headphones only: the partner voice must not reach the microphone.
-    api.settings().then(async ({ pushToTalk, endOfTurnMs }) => {
-      let vad: MicVAD
-      const failed = (e: unknown) => setMic(<span className="text-red">Microphone is not available ({(e as Error).message}). Typing still works.</span>)
+    api.settings().then(async ({ voice, pushToTalk, endOfTurnMs }) => {
+      setVoice(voice)
+      pushToTalkKey = pushToTalk
+      setMic(
+        pushToTalk ? (
+          <>
+            Hold <kbd className="rounded border border-b-2 border-line-strong bg-card px-[5px] font-[inherit]">{pushToTalk}</kbd> to talk when the text box isn’t active, or type in Japanese (headphones only).
+          </>
+        ) : (
+          'Speak, or type in Japanese (headphones only).'
+        ),
+      )
+      if (pushToTalk) {
+        addEventListener('keydown', (e) => state === 'on' && e.code === pushToTalk && !e.repeat && micSwitch.want(true))
+        addEventListener('keyup', (e) => e.code === pushToTalk && micSwitch.want(false))
+      } else micSwitch.want(state === 'on')
       try {
-        vad = await MicVAD.new({
+        const vad = await MicVAD.new({
           // Full URL: a relative path resolves against the bundled library module, not the page.
           baseAssetPath: new URL('vad/', location.href).href,
           onnxWASMBasePath: new URL('vad/', location.href).href,
           getStream: openMic,
           resumeStream: openMic,
           startOnLoad: false,
-          submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
           redemptionMs: endOfTurnMs, // the silence that ends a turn
           ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
           onSpeechStart: () => void api.cancelSilence(), // a long answer must not get a check-in in the middle
-          onSpeechEnd: (samples) => turn(() => api.hear(samples)),
+          onSpeechEnd: (samples) => void (micSwitch.takesSpeech() && turn(() => api.hear(samples))),
         })
+        micSwitch.load(vad)
       } catch (e) {
-        return failed(e)
+        showMic(false, e)
       }
-      if (!pushToTalk) {
-        listen = async (on) => {
-          try {
-            if (!on) return await vad.pause()
-            await vad.start()
-            setMic('Listening (headphones only)')
-            if (state !== 'on') await vad.pause() // the session ended while the microphone opened
-          } catch (e) {
-            failed(e)
-          }
-        }
-        return listen(state === 'on')
-      }
-      listen = (on) => on || (setHeld(false), void vad.pause())
-      setMic(
-        <>
-          Hold <kbd className="rounded border border-b-2 border-line-strong bg-card px-[5px] font-[inherit]">{pushToTalk}</kbd> to talk when the text box isn’t active (headphones only).
-        </>,
-      )
-      addEventListener('keydown', (e) => state === 'on' && e.code === pushToTalk && !e.repeat && (setHeld(true), vad.start()))
-      addEventListener('keyup', (e) => e.code === pushToTalk && (setHeld(false), vad.pause()))
     })
   }, [])
 
@@ -371,6 +384,13 @@ function App() {
       setBusy(false)
       setStarting(false)
     }
+  }
+
+  function mute(on: boolean) {
+    setMuted(on)
+    micGate.mute(on)
+    micSwitch.mute(on)
+    void api.mute(on)
   }
 
   function send() {
@@ -392,6 +412,13 @@ function App() {
     if (memory && !toMemory) setNewFactIds((n) => leaveMemory(n, seenOnOpen.current))
     setMemory(toMemory)
   }
+  const partnerState: PartnerState | undefined = speaking
+    ? 'speaking'
+    : !ready || starting
+      ? 'waking'
+      : session === 'on'
+        ? busy ? 'thinking' : muted ? 'muted' : 'listening'
+        : undefined
   if (memory) return shell(<Memory facts={facts} partnerFacts={partnerFacts} newFactIds={newFactIds} />)
 
   return shell(
@@ -408,8 +435,10 @@ function App() {
           </Button>
         )}
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
-        <div className="mx-auto flex max-w-[780px] flex-col gap-[18px]">
+      <div className="flex min-h-0 flex-1">
+      <PartnerPanel state={partnerState} name={partner} voice={voice} micOpen={micOpen} />
+      <div className="min-w-0 flex-1 overflow-y-auto px-8 pb-5 pt-7">
+        <div className="@container mx-auto flex max-w-[780px] flex-col gap-[18px]">
         {lines.map((l, i) => {
           const jp = (
             <p className={`m-0 font-jp leading-[2] ${l.role === 'user' ? 'text-[19px]' : 'text-[20px]'}`} lang="ja">
@@ -457,7 +486,7 @@ function App() {
                   <span className="text-[13px] text-ink-2">Natural sentence. No changes.</span>
                 </Card>
               ) : (
-                <Card className="min-w-[320px] gap-1.5 border-line px-4 py-3 shadow-none">
+                <Card className="min-w-[min(320px,84cqw)] gap-1.5 border-line px-4 py-3 shadow-none">
                   <div className="flex items-center gap-2">
                     {draftLabel}
                     <Badge lang="ja" className="rounded bg-red-soft font-jp text-[12px] font-normal text-red-ink">{l.card.tag}</Badge>
@@ -480,6 +509,7 @@ function App() {
         {busy && <p className="text-muted-foreground">…</p>}
         </div>
       </div>
+      </div>
       {session !== 'on' ? (
       <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-paper-2 px-8 py-[18px]">
         <Button disabled={starting || session === 'ending'} onClick={() => void start()} className="min-h-13 gap-2.5 rounded-[26px] bg-ink px-7 text-[15px] font-semibold text-paper hover:bg-ink/90">
@@ -493,18 +523,29 @@ function App() {
       ) : (
       <footer className="flex flex-col gap-3 border-t border-line bg-paper-2 px-8 pt-3.5 pb-[18px]">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-muted-foreground">
-          {held && (
+          {micOpen && partnerState === 'listening' && (
             <span className="flex items-center gap-1.5 font-semibold text-red">
               <span className="size-2 rounded-full bg-red motion-safe:animate-pulse" />
               Listening
             </span>
           )}
-          <span className="mr-auto">{mic}</span>
+          <span className="mr-auto">
+            {micError ? <span className="text-red">Microphone is not available ({micError}). Typing still works.</span> : muted ? 'The microphone is off. Typing still works.' : mic}
+          </span>
         </div>
         <Label htmlFor="msg" className="sr-only">
           Type a message
         </Label>
-        <div className="flex min-h-[52px] items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary">
+        <div className="flex items-center gap-3">
+        <Button
+          aria-label={micError ? 'Microphone is not available' : muted ? 'Microphone off. Click to unmute' : 'Microphone on. Click to mute'}
+          disabled={!!micError}
+          onClick={() => mute(!muted)}
+          className={`size-13 flex-none rounded-full text-white [&_svg:not([class*='size-'])]:size-[22px] ${muted || micError ? 'bg-ink hover:bg-ink/90' : 'bg-red hover:bg-red/90'}`}
+        >
+          {muted || micError ? <MicOff strokeWidth={1.8} /> : <Mic strokeWidth={1.8} />}
+        </Button>
+        <div className="flex min-h-[52px] min-w-0 flex-1 items-center gap-1.5 rounded-[26px] border border-line-strong bg-card py-1 pr-1 pl-5 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary">
           <Input
             id="msg"
             lang="ja"
@@ -522,6 +563,7 @@ function App() {
           >
             <ArrowRight />
           </Button>
+        </div>
         </div>
       </footer>
       )}
