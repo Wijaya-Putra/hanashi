@@ -1,0 +1,28 @@
+// The app has no echo cancellation: through speakers, the partner voice reaches the microphone and the partner answers itself.
+// So the microphone hears silence while a sound plays or waits to play, and a short moment after it (the echo of the room).
+export function createMicGate(tailMs = 300) {
+  let sounds = 0
+  let open = true
+  let track: { enabled: boolean } | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const set = (value: boolean) => {
+    open = value
+    if (track) track.enabled = value
+  }
+  return {
+    // Push-to-talk opens a new track for each turn, also while a sound plays.
+    attach(next: { enabled: boolean }) {
+      track = next
+      set(open)
+    },
+    // A sound is in line. Call the result once, when it has ended.
+    sound() {
+      sounds++
+      clearTimeout(timer)
+      set(false)
+      return () => {
+        if (--sounds === 0) timer = setTimeout(() => set(true), tailMs)
+      }
+    },
+  }
+}

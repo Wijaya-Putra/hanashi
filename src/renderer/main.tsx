@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 import type { Line } from '../main/engine'
 import { CONFIRM_SESSIONS, type Fact } from '../main/fact'
+import { createMicGate } from './micGate'
 import { leaveMemory, newFacts } from './newFacts'
 import { changedPart } from './changedPart'
 import { errorTitle } from './errorTitle'
@@ -32,7 +33,7 @@ const api = (window as unknown as {
     cancelSilence(): Promise<void>
     translate(i: number): Promise<void>
     furigana(i: number): Promise<void>
-    settings(): Promise<{ pushToTalk: string; voice: string }>
+    settings(): Promise<{ pushToTalk: string; voice: string; endOfTurnMs: number }>
     onTranscript(cb: (t: Line[]) => void): void
     onAudio(cb: (wav: Uint8Array) => void): void
     facts(): Promise<Fact[]>
@@ -44,15 +45,26 @@ const api = (window as unknown as {
 
 // Play sentences one after the other, in arrival order.
 let queue: Promise<unknown> = Promise.resolve()
+const micGate = createMicGate()
 function enqueue(wav: Uint8Array) {
+  const ended = micGate.sound()
   queue = queue.then(
     () =>
       new Promise<void>((done) => {
         const a = new Audio(URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' })))
         a.onended = a.onerror = () => done()
         a.play().catch(() => done())
-      }),
+      }).then(ended),
   )
+}
+
+// The same microphone settings as the vad-web defaults.
+async function openMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, autoGainControl: true, noiseSuppression: true },
+  })
+  micGate.attach(stream.getAudioTracks()[0])
+  return stream
 }
 
 // The shadcn/ui Dialog keeps focus inside and closes on Escape. (Electron has no window.prompt.)
@@ -247,15 +259,18 @@ function App() {
     })
     api.start().then(() => ((busyRef.current = false), setBusy(false)))
     // Headphones only: the partner voice must not reach the microphone.
-    api.settings().then(async ({ pushToTalk }) => {
+    api.settings().then(async ({ pushToTalk, endOfTurnMs }) => {
       let vad: MicVAD
       try {
         vad = await MicVAD.new({
           // Full URL: a relative path resolves against the bundled library module, not the page.
           baseAssetPath: new URL('vad/', location.href).href,
           onnxWASMBasePath: new URL('vad/', location.href).href,
+          getStream: openMic,
+          resumeStream: openMic,
           startOnLoad: !pushToTalk,
           submitUserSpeechOnPause: true, // releasing the push-to-talk key ends the turn
+          redemptionMs: endOfTurnMs, // the silence that ends a turn
           ...(pushToTalk && { redemptionMs: 600_000, minSpeechMs: 0 }), // with the key, only its release ends the turn
           onSpeechStart: () => void api.cancelSilence(), // a long answer must not get an easier question in the middle
           onSpeechEnd: (samples) => turn(() => api.hear(samples)),
