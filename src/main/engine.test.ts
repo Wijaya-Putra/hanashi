@@ -1067,3 +1067,55 @@ test("a line spoken during the easier question gets its reaction after that ques
   close();
   expect(heard).toEqual(["こんにちは！", "スポーツは好き？", "サッカーは？", expect.stringMatching(/^(うん|うんうん|へえ)$/), "いいね。"]);
 });
+
+test("the partner prompt includes the personality; a change applies at the next session start, not during a session", async () => {
+  let personality = "Name: ユキ\nLikes: cats";
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["やあ！", "いいね。", "また来たね！"]),
+    model: "x",
+    personality: () => personality,
+  });
+  await e.start();
+  personality = "Name: ケン\nLikes: trains";
+  await e.say("うん。");
+  await e.start();
+  const prompts = requests.filter((r) => r.stream).map((r) => r.messages[0].content);
+  expect(prompts).toHaveLength(3);
+  for (const p of prompts.slice(0, 2)) {
+    expect(p).toContain("Name: ユキ\nLikes: cats");
+    expect(p).not.toContain("ケン");
+  }
+  expect(prompts[2]).toContain("Name: ケン\nLikes: trains");
+  expect(prompts[2]).not.toContain("ユキ");
+});
+
+test("the window gets the partner name from the personality before the first line, and a new name at the next session start", async () => {
+  let personality = "Name: ユキ\nLikes: cats";
+  const events: string[] = [];
+  const e = new TurnEngine({
+    ollamaUrl: await fakeOllama(["やあ！", "また来たね！"]),
+    model: "x",
+    personality: () => personality,
+    onPartnerName: (name) => events.push(name),
+    onChange: (t) => events.push(t.at(-1)!.text),
+  });
+  expect(e.partnerName).toBe("ユキ"); // known before the first session
+  await e.start();
+  personality = "Name: ケン";
+  expect(e.partnerName).toBe("ユキ");
+  await e.start();
+  expect(events).toEqual(["ユキ", "やあ！", "ケン", "また来たね！"]);
+  expect(e.partnerName).toBe("ケン");
+});
+
+test.each([
+  ["Likes: cats\n  name :  Yuki Tanaka  \nAge: 25", "Yuki Tanaka"],
+  ["名前：ユキ\n年齢：25歳", "ユキ"],
+  ["Name: ユキ, 25, lives in Osaka", "ユキ"],
+  ["名前はユキです。大阪に住んでいます。", "ユキ"],
+  ["Her name is Yuki. She likes cats.", "Yuki"],
+  ["Likes cats and trains", "Partner"],
+  ["Name:\nAge: 25", "Partner"],
+])("the partner name of the personality %j is %s", (personality, name) => {
+  expect(new TurnEngine({ ollamaUrl: "", model: "x", personality: () => personality }).partnerName).toBe(name);
+});
