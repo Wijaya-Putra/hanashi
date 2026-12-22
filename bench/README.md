@@ -41,3 +41,21 @@ RTX 4060 (8 GB), 12 GB RAM. Medians of 12 turns in seconds, with min to max in b
 - In run 4 the first model load failed with a CUDA error from Ollama, so there was no greeting. The first spoken line loaded the model, which is why its reply took 20 s.
 - Free RAM fell to almost 0 in every run, and most runs had other work beside them. That probably slows the voice, but no run had enough free RAM to prove it. These are not the times of a quiet laptop.
 - Runs 1 to 4 used commit ec346e7. Run 5 used the engine with the review fixes of spec 4 (2b4a13f). It also had the least free RAM, so its difference from run 4 does not show the effect of those fixes.
+
+### In the app window, 2026-12-22
+
+The runs above drive the engine only, with other programs open. This run used the real app window with the other programs closed (about 6 GB of RAM free before the services started, 1.4 GB at the end). Chromium played the same synthetic lines as the microphone, so voice detection and playback are measured too: the time runs from the last speech frame to the moment the sound starts in the window. The sound output was muted. 12 spoken turns, in seconds; the first one is the first line after launch. A 13th line came while the partner was busy, and the app ignored it as designed.
+
+| | Target | Median | Min to max |
+|---|---|---|---|
+| End-of-turn wait | 0.8 | 0.77 | 0.77 to 0.87 |
+| Speech recognition | 0.16 | 0.45 | 0.36 to 0.75 |
+| First sentence of the reply | 0.16 | 0.18 | 0.10 to 0.33 |
+| Voice for the first sentence (CPU) | 1.0 | 1.08 | 0.77 to 1.42 |
+| **End of speech to the first sound** | **1.0** | **1.26** | 1.16 to 1.66 |
+| **End of speech to the reply** | **2.1** | **2.51** | 2.26 to 2.89 |
+
+- Both totals miss the target, by about 0.3 and 0.4 s. The step furthest from its target is speech recognition (0.45 instead of 0.16 s); the cause is not established. The slowest step is the voice.
+- First line after launch: first sound 1.66 s, reply 2.51 s. Greeting audio 31 s after launch.
+- Graphics memory was about 6.1 GB at the end of the talk. The peak was not recorded in this run.
+- The microphone never picked up the partner. The timing log was a temporary change and is not in the repo.
